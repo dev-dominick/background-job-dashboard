@@ -1,8 +1,30 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #070b12;
+  --foreground: #e2e8f0;
+  --surface-base: #0f172a;
+  --surface-raised: #111c30;
+  --surface-overlay: #1b273f;
+  --surface-input: #0d1629;
+  --text-primary: #e2e8f0;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --border-subtle: #1e293b;
+  --border-default: #334155;
+  --border-strong: #475569;
+  --accent: #22c55e;
+  --accent-hover: #16a34a;
+  --accent-active: #15803d;
+  --accent-muted: #052e16;
+  --warning: #f59e0b;
+  --warning-muted: #451a03;
+  --error: #ef4444;
+  --error-muted: #450a0a;
+  --tone-blue: #60a5fa;
+  --success: #22c55e;
+  --shadow-sm: 0 1px 2px rgb(2 6 23 / 0.2);
+  --shadow-md: 0 6px 16px rgb(2 6 23 / 0.35);
 }
 
 @theme inline {
@@ -14,13 +36,13 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+    --background: #070b12;
+    --foreground: #e2e8f0;
   }
 }
 
 body {
   background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  color: var(--text-primary);
+  font-family: Inter, "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
 }

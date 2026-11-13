@@ -30,9 +30,9 @@ export function createJobQueueSchemaNotReadyResponse(requestId: string) {
     createApiErrorBody({
       code: "SCHEMA_NOT_READY",
       message:
-        "Job queue schema is not ready. Apply database migrations, including db/migrations/011_job_queue.sql.",
+        "Job queue schema is not ready. Apply database migrations, including db/migrations/001_job_queue.sql.",
       requestId,
-      details: { component: "job_queue", migration: "db/migrations/011_job_queue.sql" },
+      details: { component: "job_queue", migration: "db/migrations/001_job_queue.sql" },
     }),
     {
       status: 503,

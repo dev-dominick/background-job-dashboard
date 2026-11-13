@@ -23,11 +23,13 @@ Next.js 16, React 19, TypeScript, PostgreSQL, Tailwind CSS, Zod, Vitest, and Tes
 
 Requirements: PostgreSQL and pnpm.
 
-1. Create the database: `createdb background_job_dashboard`
-2. Copy `.env.example` to `.env.local` and update `DATABASE_URL` if needed.
+1. Create a dedicated local database, for example: `createdb background_job_dashboard_dev`
+2. Copy `.env.example` to `.env.local` and set `DATABASE_URL` to a local PostgreSQL instance, for example `postgresql://dom@localhost:5432/background_job_dashboard_dev`.
 3. Run the migration: `psql "$DATABASE_URL" -f db/migrations/001_job_queue.sql`
 4. Install dependencies: `pnpm install`
 5. Start the application: `pnpm dev`
+
+Use a disposable local database for development and testing. Do not point the app at the portfolio's operational database or any production database.
 
 Open `http://localhost:3000`.
 

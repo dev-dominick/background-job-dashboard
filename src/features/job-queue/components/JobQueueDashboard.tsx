@@ -51,13 +51,23 @@ const JOB_TYPES: { value: JobType; label: string; desc: string }[] = [
 ];
 
 function normalizeJob(job: Job): Job {
+  const createdAt = job.created_at ? new Date(job.created_at) : new Date();
+  const scheduledAt = job.scheduled_at ? new Date(job.scheduled_at) : createdAt;
+
   return {
     ...job,
-    scheduled_at: new Date(job.scheduled_at),
+    scheduled_at: Number.isNaN(scheduledAt.getTime()) ? createdAt : scheduledAt,
     started_at: job.started_at ? new Date(job.started_at) : null,
     completed_at: job.completed_at ? new Date(job.completed_at) : null,
-    created_at: new Date(job.created_at),
+    created_at: Number.isNaN(createdAt.getTime()) ? new Date() : createdAt,
   };
+}
+
+function formatTimestamp(value: Date | null | undefined): string {
+  if (!value) {
+    return "—";
+  }
+  return Number.isNaN(value.getTime()) ? "—" : value.toLocaleTimeString();
 }
 
 function isSchemaNotReadyError(failure: ApiFailure): boolean {
@@ -92,6 +102,7 @@ export function JobQueueDashboard() {
   const [chaos, setChaos] = useState(false);
   const [priority, setPriority] = useState(0);
   const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
   const [processing, setProcessing] = useState(false);
   const [processingResult, setProcessingResult] = useState<string | null>(null);
   const [retrying, setRetrying] = useState<Record<string, boolean>>({});
@@ -345,9 +356,15 @@ export function JobQueueDashboard() {
   async function enqueueJob(e: React.FormEvent) {
     e.preventDefault();
     setSubmitting(true);
+    setFormError(null);
     setProcessingResult(null);
 
     try {
+      if (jobType === "simulate_work" && (duration < 100 || duration > 5000)) {
+        setFormError("Duration must be between 100ms and 5000ms.");
+        return;
+      }
+
       const payload: Record<string, unknown> = {};
       if (jobType === "simulate_work") {
         payload.duration = duration;
@@ -374,6 +391,7 @@ export function JobQueueDashboard() {
       }
 
       setSchemaUnavailable(false);
+      setFormError(null);
       await load();
     } catch {
       setError("Failed to enqueue job.");
@@ -453,19 +471,39 @@ export function JobQueueDashboard() {
     { label: "Dead", key: "dead" as const, color: "text-(--text-muted)" },
   ] as const;
 
+  const statusLabel: Record<string, string> = {
+    pending: "Pending",
+    running: "Running",
+    completed: "Completed",
+    failed: "Failed",
+    dead: "Dead",
+  };
+
+  const isBusy = submitting || processing;
+
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-(--text-primary) sm:text-3xl">
-          Background Job Processing Dashboard
-        </h1>
-        <p className="mt-2 text-sm text-(--text-secondary)">
+    <div className="space-y-6 pb-4">
+      <header className="rounded-2xl border border-(--border-subtle) bg-(--surface-raised) px-4 py-5 shadow-[0_0_0_1px_rgba(148,163,184,0.06)] sm:px-6">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <p className="text-[11px] font-medium uppercase tracking-[0.2em] text-(--text-muted)">
+              Queue overview
+            </p>
+            <h1 className="mt-2 text-2xl font-bold text-(--text-primary) sm:text-3xl">
+              Background Job Processing Dashboard
+            </h1>
+          </div>
+          <div className="inline-flex items-center self-start rounded-full border border-(--border-default) bg-(--surface-base) px-3 py-1 text-[11px] font-medium text-(--text-secondary)">
+            Demo-safe queue
+          </div>
+        </div>
+        <p className="mt-3 max-w-3xl text-sm leading-6 text-(--text-secondary)">
           Queue lifecycle controls with persisted retries, claims, and dead-letter state.
         </p>
-      </div>
+      </header>
 
       {schemaUnavailable && (
-        <div className="rounded border border-(--warning)/40 bg-(--warning-muted) px-3 py-2 text-sm text-(--warning)">
+        <div className="rounded-xl border border-(--warning)/40 bg-(--warning-muted) px-4 py-3 text-sm text-(--warning)">
           <div className="flex flex-wrap items-center gap-2">
             <span>
               Queue schema is unavailable. Auto-retry is backing off to{" "}
@@ -485,166 +523,219 @@ export function JobQueueDashboard() {
       )}
 
       {error && (
-        <div className="rounded border border-(--error)/40 bg-(--error-muted) px-3 py-2 text-sm text-(--error)">
+        <div
+          role="alert"
+          aria-live="polite"
+          className="rounded-xl border border-(--error)/40 bg-(--error-muted) px-4 py-3 text-sm text-(--error)"
+        >
           {error}
         </div>
       )}
 
-      {/* Stats */}
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+      <section aria-label="Queue status overview" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         {statCards.map((s) => (
           <div
             key={s.key}
-            className="rounded border border-(--border-subtle) bg-(--surface-raised) p-3 text-center"
+            className="rounded-xl border border-(--border-subtle) bg-(--surface-raised) p-4 text-left"
           >
-            <div className={`text-2xl font-bold tabular-nums ${s.color}`}>{stats[s.key]}</div>
-            <div className="mt-1 text-[11px] text-(--text-muted)">{s.label}</div>
+            <div className="text-[11px] font-medium uppercase tracking-[0.18em] text-(--text-muted)">
+              {s.label}
+            </div>
+            <div className={`mt-3 text-3xl font-bold tabular-nums ${s.color}`}>{stats[s.key]}</div>
           </div>
         ))}
-      </div>
+      </section>
 
-      {/* Submit form */}
-      <section className="rounded border border-(--border-subtle) bg-(--surface-raised) p-4">
-        <h2 className="mb-3 text-sm font-semibold text-(--text-primary)">Enqueue a job</h2>
-        <form onSubmit={enqueueJob} className="space-y-4">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <label
-                htmlFor="job-type-select"
-                className="mb-1.5 block text-[11px] font-medium text-(--text-muted) uppercase tracking-[0.16em]"
-              >
-                Job type
-              </label>
-              <Select
-                id="job-type-select"
-                value={jobType}
-                onChange={(e) => setJobType(e.target.value as JobType)}
-              >
-                {JOB_TYPES.map((t) => (
-                  <option key={t.value} value={t.value}>
-                    {t.label}
-                  </option>
-                ))}
-              </Select>
-              <p className="mt-1.5 text-[11px] text-(--text-muted)">
-                {JOB_TYPES.find((t) => t.value === jobType)?.desc}
-              </p>
-            </div>
+      <section
+        aria-label="Queue operations"
+        className="rounded-2xl border border-(--border-subtle) bg-(--surface-raised) p-4 sm:p-5"
+      >
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <h2 className="text-base font-semibold text-(--text-primary)">Queue operations</h2>
+          <span className="text-[11px] text-(--text-muted)">Mutation controls</span>
+          {isBusy && (
+            <span
+              role="status"
+              aria-live="polite"
+              className="rounded-full border border-(--tone-blue)/40 bg-(--tone-blue)/10 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-(--tone-blue)"
+            >
+              Processing
+            </span>
+          )}
+        </div>
 
-            <div>
-              <label
-                htmlFor="priority-select"
-                className="mb-1.5 block text-[11px] font-medium text-(--text-muted) uppercase tracking-[0.16em]"
-              >
-                Priority
-              </label>
-              <Select
-                id="priority-select"
-                value={priority}
-                onChange={(e) => setPriority(Number(e.target.value))}
-              >
-                <option value={0}>Normal (0)</option>
-                <option value={5}>High (5)</option>
-                <option value={10}>Critical (10)</option>
-              </Select>
-            </div>
+        <div className="grid gap-6 xl:grid-cols-[1.15fr_0.85fr]">
+          <section className="rounded-xl border border-(--border-subtle) bg-(--surface-base) p-4 sm:p-5">
+          <div className="mb-4 flex items-center justify-between gap-3">
+            <h2 className="text-base font-semibold text-(--text-primary)">Enqueue a job</h2>
+            <span className="text-[11px] text-(--text-muted)">Demo-safe actions</span>
           </div>
 
-          {jobType === "simulate_work" && (
+          <form onSubmit={enqueueJob} className="space-y-4">
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
                 <label
-                  htmlFor="duration-range"
+                  htmlFor="job-type-select"
                   className="mb-1.5 block text-[11px] font-medium text-(--text-muted) uppercase tracking-[0.16em]"
                 >
-                  Duration — {duration}ms
+                  Job type
                 </label>
-                <input
-                  id="duration-range"
-                  type="range"
-                  min={100}
-                  max={5000}
-                  step={100}
-                  value={duration}
-                  onChange={(e) => setDuration(Number(e.target.value))}
-                  className="w-full accent-(--accent)"
-                  aria-label="Job duration in milliseconds"
-                />
+                <Select
+                  id="job-type-select"
+                  value={jobType}
+                  onChange={(e) => setJobType(e.target.value as JobType)}
+                  aria-describedby="job-type-help"
+                >
+                  {JOB_TYPES.map((t) => (
+                    <option key={t.value} value={t.value}>
+                      {t.label}
+                    </option>
+                  ))}
+                </Select>
+                <p id="job-type-help" className="mt-2 text-[11px] leading-5 text-(--text-muted)">
+                  {JOB_TYPES.find((t) => t.value === jobType)?.desc}
+                </p>
               </div>
 
-              <div className="flex flex-col gap-3 pt-5">
+              <div>
                 <label
-                  htmlFor="chaos-switch"
-                  className="text-[11px] font-medium text-(--text-muted) uppercase tracking-[0.16em]"
+                  htmlFor="priority-select"
+                  className="mb-1.5 block text-[11px] font-medium text-(--text-muted) uppercase tracking-[0.16em]"
                 >
-                  Chaos mode
+                  Priority
                 </label>
-                <button
-                  id="chaos-switch"
-                  type="button"
-                  role="switch"
-                  aria-checked={chaos}
-                  aria-label="Toggle chaos mode - makes jobs randomly fail"
-                  onClick={() => setChaos((c) => !c)}
-                  className={`relative h-5 w-9 rounded-full transition-colors ${
-                    chaos ? "bg-(--error)" : "bg-(--border-default)"
-                  }`}
+                <Select
+                  id="priority-select"
+                  value={priority}
+                  onChange={(e) => setPriority(Number(e.target.value))}
                 >
-                  <span
-                    className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${
-                      chaos ? "translate-x-4" : "translate-x-0.5"
-                    }`}
-                  />
-                </button>
-                <div>
-                  <p className="text-sm text-(--text-primary)">Chaos mode</p>
-                  <p className="text-[11px] text-(--text-muted)">
-                    Inject failures to verify retries
-                  </p>
-                </div>
+                  <option value={0}>Normal (0)</option>
+                  <option value={5}>High (5)</option>
+                  <option value={10}>Critical (10)</option>
+                </Select>
               </div>
             </div>
-          )}
 
-          <Button type="submit" disabled={submitting || schemaUnavailable} variant="secondary">
-            {submitting ? "Enqueueing…" : "Enqueue job →"}
-          </Button>
-        </form>
-      </section>
+            {jobType === "simulate_work" && (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <div className="mb-2 flex items-center justify-between gap-3">
+                    <label
+                      htmlFor="duration-range"
+                      className="text-[11px] font-medium text-(--text-muted) uppercase tracking-[0.16em]"
+                    >
+                      Duration
+                    </label>
+                    <span className="text-sm font-medium text-(--text-primary)">{duration}ms</span>
+                  </div>
+                  <input
+                    id="duration-range"
+                    type="range"
+                    min={100}
+                    max={5000}
+                    step={100}
+                    value={duration}
+                    onChange={(e) => {
+                      setDuration(Number(e.target.value));
+                      setFormError(null);
+                    }}
+                    className="w-full accent-(--accent)"
+                    aria-label="Job duration in milliseconds"
+                    aria-invalid={formError ? true : undefined}
+                    aria-describedby={formError ? "duration-error" : undefined}
+                  />
+                </div>
 
-      <section className="rounded border border-(--border-subtle) bg-(--surface-raised) p-4">
-        <div className="mb-3 flex flex-wrap items-center gap-3">
-          <h2 className="text-sm font-semibold text-(--text-primary)">Queue controls</h2>
-          <Button
-            type="button"
-            onClick={() => void processNext()}
-            disabled={processing || schemaUnavailable}
-            size="sm"
-            variant="outline"
-            className="h-7 px-3 text-xs"
-          >
-            {processing ? "Processing…" : "Process next eligible"}
-          </Button>
-          <Button
-            type="button"
-            onClick={() => retryPolling()}
-            size="sm"
-            variant="outline"
-            className="h-7 px-3 text-xs"
-          >
-            {schemaUnavailable ? "Retry now" : "Refresh"}
-          </Button>
-          {processingResult && (
-            <span className="text-xs text-(--text-muted)">{processingResult}</span>
-          )}
+                <div className="rounded-xl border border-(--border-subtle) bg-(--surface-base) p-3">
+                  <div className="mb-2 flex items-center justify-between gap-3">
+                    <label
+                      htmlFor="chaos-switch"
+                      className="text-[11px] font-medium text-(--text-muted) uppercase tracking-[0.16em]"
+                    >
+                      Chaos mode
+                    </label>
+                    <button
+                      id="chaos-switch"
+                      type="button"
+                      role="switch"
+                      aria-checked={chaos}
+                      aria-label="Toggle chaos mode - makes jobs randomly fail"
+                      onClick={() => setChaos((c) => !c)}
+                      className={`relative h-5 w-9 rounded-full transition-colors ${
+                        chaos ? "bg-(--error)" : "bg-(--border-default)"
+                      }`}
+                    >
+                      <span
+                        className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                          chaos ? "translate-x-4" : "translate-x-0.5"
+                        }`}
+                      />
+                    </button>
+                  </div>
+                  <p className="text-sm text-(--text-primary)">Random failures for retry testing</p>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              <Button type="submit" disabled={submitting || schemaUnavailable} variant="secondary">
+                {submitting ? "Enqueueing…" : "Enqueue job →"}
+              </Button>
+              {formError && (
+                <p
+                  id="duration-error"
+                  role="alert"
+                  aria-live="polite"
+                  className="text-sm font-medium text-(--error)"
+                >
+                  {formError}
+                </p>
+              )}
+              {processingResult && (
+                <p role="status" aria-live="polite" className="text-sm text-(--text-secondary)">
+                  {processingResult}
+                </p>
+              )}
+            </div>
+          </form>
+          </section>
+
+          <section className="rounded-xl border border-(--border-subtle) bg-(--surface-base) p-4 sm:p-5">
+          <div className="mb-4 flex flex-wrap items-center gap-3">
+            <h2 className="text-base font-semibold text-(--text-primary)">Queue controls</h2>
+            <span className="text-[11px] text-(--text-muted)">Manual actions</span>
+          </div>
+
+          <div className="space-y-3">
+            <Button
+              type="button"
+              onClick={() => void processNext()}
+              disabled={processing || schemaUnavailable}
+              size="md"
+              variant="primary"
+              className="w-full justify-center"
+            >
+              {processing ? "Processing…" : "Process next eligible"}
+            </Button>
+            <Button
+              type="button"
+              onClick={() => retryPolling()}
+              size="md"
+              variant="outline"
+              className="w-full justify-center"
+            >
+              {schemaUnavailable ? "Retry now" : "Refresh queue"}
+            </Button>
+          </div>
+          </section>
         </div>
       </section>
 
-      <section className="rounded border border-(--border-subtle) bg-(--surface-raised) p-4">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-sm font-semibold text-(--text-primary)">Worker simulator</h2>
+      <section className="rounded-2xl border border-(--border-subtle) bg-(--surface-raised) p-4 sm:p-5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-base font-semibold text-(--text-primary)">Worker simulator</h2>
           <span
-            className={`rounded border px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide ${
+            className={`rounded-full border px-2.5 py-1 text-[10px] font-medium uppercase tracking-wide ${
               workerRunning
                 ? "border-(--accent)/35 bg-(--accent)/10 text-(--accent)"
                 : "border-(--border-subtle) bg-(--surface-base) text-(--text-muted)"
@@ -654,44 +745,35 @@ export function JobQueueDashboard() {
           </span>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          <div className="rounded border border-(--border-subtle) bg-(--surface-base) px-3 py-2">
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="rounded-xl border border-(--border-subtle) bg-(--surface-base) px-3 py-3">
             <p className="text-[10px] uppercase tracking-[0.16em] text-(--text-muted)">Status</p>
-            <p className="mt-1 text-sm text-(--text-primary)">
-              Worker: {workerRunning ? "running" : "stopped"}
-            </p>
+            <p className="mt-2 text-sm text-(--text-primary)">Worker: {workerRunning ? "running" : "stopped"}</p>
           </div>
-          <div className="rounded border border-(--border-subtle) bg-(--surface-base) px-3 py-2">
+          <div className="rounded-xl border border-(--border-subtle) bg-(--surface-base) px-3 py-3">
             <p className="text-[10px] uppercase tracking-[0.16em] text-(--text-muted)">Interval</p>
-            <p className="mt-1 text-sm text-(--text-primary)">Every {workerIntervalMs}ms</p>
+            <p className="mt-2 text-sm text-(--text-primary)">Every {workerIntervalMs}ms</p>
           </div>
-          <div className="rounded border border-(--border-subtle) bg-(--surface-base) px-3 py-2">
+          <div className="rounded-xl border border-(--border-subtle) bg-(--surface-base) px-3 py-3">
             <p className="text-[10px] uppercase tracking-[0.16em] text-(--text-muted)">Last run</p>
-            <p className="mt-1 text-sm text-(--text-primary)">
+            <p className="mt-2 text-sm text-(--text-primary)">
               {workerLastRunAt ? new Date(workerLastRunAt).toLocaleTimeString() : "Not run yet"}
             </p>
           </div>
-        </div>
-
-        <div className="mt-3 grid gap-3 sm:grid-cols-2">
-          <div className="rounded border border-(--border-subtle) bg-(--surface-base) px-3 py-2">
-            <p className="text-[10px] uppercase tracking-[0.16em] text-(--text-muted)">
-              Last claimed job
-            </p>
-            <p className="mt-1 text-sm font-mono text-(--text-primary)">
+          <div className="rounded-xl border border-(--border-subtle) bg-(--surface-base) px-3 py-3">
+            <p className="text-[10px] uppercase tracking-[0.16em] text-(--text-muted)">Last result</p>
+            <p className="mt-2 text-sm text-(--text-primary)">{workerLastResult}</p>
+          </div>
+          <div className="rounded-xl border border-(--border-subtle) bg-(--surface-base) px-3 py-3 sm:col-span-2 xl:col-span-4">
+            <p className="text-[10px] uppercase tracking-[0.16em] text-(--text-muted)">Last processed job</p>
+            <p className="mt-2 text-sm text-(--text-primary)">
               {workerLastJobId ? workerLastJobId.slice(0, 8) : "None"}
             </p>
           </div>
-          <div className="rounded border border-(--border-subtle) bg-(--surface-base) px-3 py-2">
-            <p className="text-[10px] uppercase tracking-[0.16em] text-(--text-muted)">
-              Last result
-            </p>
-            <p className="mt-1 text-sm text-(--text-primary)">{workerLastResult}</p>
-          </div>
         </div>
 
-        <div className="mt-3 flex flex-wrap items-end gap-2">
-          <div>
+        <div className="mt-4 flex flex-wrap items-end gap-3">
+          <div className="min-w-[180px] flex-1 sm:max-w-[220px]">
             <label
               htmlFor="worker-interval-select"
               className="mb-1 block text-[10px] uppercase tracking-[0.16em] text-(--text-muted)"
@@ -741,7 +823,7 @@ export function JobQueueDashboard() {
           </Button>
         </div>
 
-        <div className="mt-4 rounded border border-(--border-subtle) bg-(--surface-base) p-3">
+        <div className="mt-4 rounded-xl border border-(--border-subtle) bg-(--surface-base) p-3">
           <div className="mb-2 flex items-center justify-between gap-2">
             <p className="text-[10px] uppercase tracking-[0.16em] text-(--text-muted)">
               Recent worker events
@@ -778,75 +860,166 @@ export function JobQueueDashboard() {
         </div>
       </section>
 
-      {/* Live job list */}
-      <section className="rounded border border-(--border-subtle) bg-(--surface-raised) p-4">
-        <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-(--text-primary)">Persisted jobs</h2>
+      <section
+        aria-label="Queue history"
+        className="rounded-2xl border border-(--border-subtle) bg-(--surface-raised) p-4 sm:p-5"
+      >
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <h2 className="text-base font-semibold text-(--text-primary)">Job history</h2>
           <span className="text-[11px] text-(--text-muted)">
             {loading ? "Loading…" : jobs.length > 0 ? `${jobs.length} jobs` : "No jobs yet"}
           </span>
         </div>
 
-        {!loading && jobs.length === 0 ? (
-          <p className="text-sm text-(--text-muted)">No jobs. Enqueue one above.</p>
-        ) : (
-          <div className="space-y-1.5">
-            {jobs.map((job) => (
+        {loading ? (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {Array.from({ length: 3 }).map((_, idx) => (
               <div
-                key={job.id}
-                className="flex flex-wrap items-center gap-2.5 rounded border border-(--border-subtle) bg-(--surface-base) px-3 py-2 text-sm"
+                key={`loading-job-${idx}`}
+                className="rounded-xl border border-(--border-subtle) bg-(--surface-base) p-4"
               >
-                <code className="font-mono text-[11px] text-(--text-muted)">
-                  {job.id.slice(0, 8)}
-                </code>
-                <span className="text-(--text-secondary)">{job.type}</span>
-                <span
-                  className={`rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide ${STATUS_STYLES[job.status] ?? ""}`}
-                >
-                  {job.status === "running" ? "processing" : job.status}
-                </span>
-                <span className="text-[11px] text-(--text-muted)">
-                  attempts {job.attempts}/{job.max_attempts}
-                </span>
-                {job.error && (
-                  <span className="max-w-xs truncate text-[11px] text-(--error)" title={job.error}>
-                    {job.error}
-                  </span>
-                )}
-                {canRetry.has(job.status) && (
-                  <Button
-                    type="button"
-                    onClick={() => void retryJob(job.id)}
-                    disabled={retrying[job.id] || schemaUnavailable}
-                    size="sm"
-                    variant="outline"
-                    className="h-6 px-2 py-0 text-[11px]"
-                  >
-                    {retrying[job.id] ? "Retrying…" : "Retry"}
-                  </Button>
-                )}
-                {(job.status === "completed" ||
-                  job.status === "failed" ||
-                  job.status === "dead") && (
-                  <Button
-                    type="button"
-                    onClick={() => void archiveJob(job.id)}
-                    disabled={archiving[job.id] || schemaUnavailable}
-                    size="sm"
-                    variant="outline"
-                    className="h-6 px-2 py-0 text-[11px]"
-                  >
-                    {archiving[job.id] ? "Archiving…" : "Archive"}
-                  </Button>
-                )}
-                <span className="ml-auto font-mono text-[11px] text-(--text-muted)">
-                  {new Date(job.created_at).toLocaleTimeString()}
-                </span>
+                <p className="text-xs text-(--text-muted)">Loading job history…</p>
               </div>
             ))}
           </div>
+        ) : jobs.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-(--border-default) bg-(--surface-base) p-6 text-sm text-(--text-muted)">
+            No jobs. Enqueue one above.
+          </div>
+        ) : (
+          <>
+            <div className="space-y-2 md:hidden">
+              {jobs.map((job) => (
+                <article
+                  key={job.id}
+                  className="rounded-xl border border-(--border-subtle) bg-(--surface-base) p-3"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <code className="font-mono text-[11px] text-(--text-muted)">{job.id.slice(0, 8)}</code>
+                    <span className="text-sm font-medium text-(--text-primary)">{job.type}</span>
+                    <span
+                      className={`rounded-full border px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide ${STATUS_STYLES[job.status] ?? ""}`}
+                    >
+                      {job.status === "running" ? "processing" : statusLabel[job.status] ?? job.status}
+                    </span>
+                  </div>
+
+                  <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-(--text-muted)">
+                    <span>priority {job.priority}</span>
+                    <span>attempts {job.attempts}/{job.max_attempts || "—"}</span>
+                    <span>scheduled {formatTimestamp(job.scheduled_at)}</span>
+                    {job.error && <span className="text-(--error)">{job.error}</span>}
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    {canRetry.has(job.status) && (
+                      <Button
+                        type="button"
+                        onClick={() => void retryJob(job.id)}
+                        disabled={retrying[job.id] || schemaUnavailable}
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2 text-[11px]"
+                      >
+                        {retrying[job.id] ? "Retrying…" : "Retry"}
+                      </Button>
+                    )}
+                    {(job.status === "completed" ||
+                      job.status === "failed" ||
+                      job.status === "dead") && (
+                      <Button
+                        type="button"
+                        onClick={() => void archiveJob(job.id)}
+                        disabled={archiving[job.id] || schemaUnavailable}
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2 text-[11px]"
+                      >
+                        {archiving[job.id] ? "Archiving…" : "Archive"}
+                      </Button>
+                    )}
+                  </div>
+                </article>
+              ))}
+            </div>
+
+            <div className="hidden overflow-x-auto md:block">
+              <table className="min-w-full border-separate border-spacing-y-2">
+                <caption className="sr-only">Persisted queue jobs and lifecycle status</caption>
+                <thead>
+                  <tr className="text-left text-[11px] uppercase tracking-[0.16em] text-(--text-muted)">
+                    <th className="px-3 py-1 font-medium">ID</th>
+                    <th className="px-3 py-1 font-medium">Type</th>
+                    <th className="px-3 py-1 font-medium">State</th>
+                    <th className="px-3 py-1 font-medium">Priority</th>
+                    <th className="px-3 py-1 font-medium">Attempts</th>
+                    <th className="px-3 py-1 font-medium">Scheduled</th>
+                    <th className="px-3 py-1 text-right font-medium">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {jobs.map((job) => (
+                    <tr key={job.id} className="rounded-xl border border-(--border-subtle) bg-(--surface-base)">
+                      <td className="rounded-l-xl px-3 py-3 align-top">
+                        <code className="font-mono text-[11px] text-(--text-muted)">{job.id.slice(0, 8)}</code>
+                      </td>
+                      <td className="px-3 py-3 align-top text-sm font-medium text-(--text-primary)">
+                        {job.type}
+                        {job.error && <p className="mt-1 text-xs text-(--error)">{job.error}</p>}
+                      </td>
+                      <td className="px-3 py-3 align-top">
+                        <span
+                          className={`rounded-full border px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide ${STATUS_STYLES[job.status] ?? ""}`}
+                        >
+                          {job.status === "running" ? "processing" : statusLabel[job.status] ?? job.status}
+                        </span>
+                      </td>
+                      <td className="px-3 py-3 align-top text-sm text-(--text-secondary)">{job.priority}</td>
+                      <td className="px-3 py-3 align-top text-sm text-(--text-secondary)">
+                        {job.attempts}/{job.max_attempts || "—"}
+                      </td>
+                      <td className="px-3 py-3 align-top text-sm text-(--text-secondary)">
+                        {formatTimestamp(job.scheduled_at)}
+                      </td>
+                      <td className="rounded-r-xl px-3 py-3 align-top">
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          {canRetry.has(job.status) && (
+                            <Button
+                              type="button"
+                              onClick={() => void retryJob(job.id)}
+                              disabled={retrying[job.id] || schemaUnavailable}
+                              size="sm"
+                              variant="outline"
+                              className="h-7 px-2 text-[11px]"
+                            >
+                              {retrying[job.id] ? "Retrying…" : "Retry"}
+                            </Button>
+                          )}
+                          {(job.status === "completed" ||
+                            job.status === "failed" ||
+                            job.status === "dead") && (
+                            <Button
+                              type="button"
+                              onClick={() => void archiveJob(job.id)}
+                              disabled={archiving[job.id] || schemaUnavailable}
+                              size="sm"
+                              variant="outline"
+                              className="h-7 px-2 text-[11px]"
+                            >
+                              {archiving[job.id] ? "Archiving…" : "Archive"}
+                            </Button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </section>
     </div>
   );
 }
+
