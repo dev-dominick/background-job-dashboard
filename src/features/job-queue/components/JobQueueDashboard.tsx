@@ -3,6 +3,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Select } from "@/components/ui";
 import type { Job, JobStats, JobType } from "@/features/job-queue";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock3,
+  PlayCircle,
+  ShieldAlert,
+} from "lucide-react";
 
 type ApiError = { error?: { code?: string; message?: string } };
 
@@ -464,11 +471,41 @@ export function JobQueueDashboard() {
   }
 
   const statCards = [
-    { label: "Pending", key: "pending" as const, color: "text-(--warning)" },
-    { label: "Running", key: "running" as const, color: "text-(--tone-blue)" },
-    { label: "Completed", key: "completed" as const, color: "text-(--accent)" },
-    { label: "Failed", key: "failed" as const, color: "text-(--error)" },
-    { label: "Dead", key: "dead" as const, color: "text-(--text-muted)" },
+    {
+      label: "Pending",
+      key: "pending" as const,
+      color: "text-(--warning)",
+      tone: "bg-(--warning-muted) text-(--warning)",
+      icon: Clock3,
+    },
+    {
+      label: "Running",
+      key: "running" as const,
+      color: "text-(--tone-blue)",
+      tone: "bg-(--tone-blue)/14 text-(--tone-blue)",
+      icon: PlayCircle,
+    },
+    {
+      label: "Completed",
+      key: "completed" as const,
+      color: "text-(--accent)",
+      tone: "bg-(--accent-muted) text-(--accent)",
+      icon: CheckCircle2,
+    },
+    {
+      label: "Failed",
+      key: "failed" as const,
+      color: "text-(--error)",
+      tone: "bg-(--error-muted) text-(--error)",
+      icon: AlertTriangle,
+    },
+    {
+      label: "Dead",
+      key: "dead" as const,
+      color: "text-(--text-muted)",
+      tone: "bg-(--surface-overlay) text-(--text-muted)",
+      icon: ShieldAlert,
+    },
   ] as const;
 
   const statusLabel: Record<string, string> = {
@@ -480,26 +517,46 @@ export function JobQueueDashboard() {
   };
 
   const isBusy = submitting || processing;
+  const totalJobs =
+    stats.pending + stats.running + stats.completed + stats.failed + stats.dead;
+  const successRate =
+    totalJobs > 0 ? Math.round((stats.completed / totalJobs) * 100) : 0;
+  const retryPressure =
+    totalJobs > 0 ? Math.round(((stats.failed + stats.dead) / totalJobs) * 100) : 0;
 
   return (
-    <div className="space-y-6 pb-4">
-      <header className="rounded-2xl border border-(--border-subtle) bg-(--surface-raised) px-4 py-5 shadow-[0_0_0_1px_rgba(148,163,184,0.06)] sm:px-6">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <p className="text-[11px] font-medium uppercase tracking-[0.2em] text-(--text-muted)">
+    <div className="space-y-6 pb-8">
+      <header className="panel-shell rounded-3xl px-4 py-5 sm:px-6 sm:py-6">
+        <div className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
+          <div className="max-w-3xl">
+            <p className="eyebrow">
               Queue overview
             </p>
-            <h1 className="mt-2 text-2xl font-bold text-(--text-primary) sm:text-3xl">
+            <h1 className="mt-2 text-2xl font-semibold tracking-tight text-(--text-primary) sm:text-3xl">
               Background Job Processing Dashboard
             </h1>
+            <p className="mt-3 text-sm leading-6 text-(--text-secondary)">
+              Queue lifecycle controls with persisted retries, claims, and dead-letter state.
+            </p>
+            <nav
+              aria-label="Dashboard sections"
+              className="mt-4 flex flex-wrap items-center gap-2 text-xs"
+            >
+              <a href="#queue-overview" className="status-pill hover:border-(--border-strong)">
+                Overview
+              </a>
+              <a href="#queue-operations" className="status-pill hover:border-(--border-strong)">
+                Operations
+              </a>
+              <a href="#queue-history" className="status-pill hover:border-(--border-strong)">
+                History
+              </a>
+            </nav>
           </div>
-          <div className="inline-flex items-center self-start rounded-full border border-(--border-default) bg-(--surface-base) px-3 py-1 text-[11px] font-medium text-(--text-secondary)">
+          <div className="status-pill self-start lg:self-end">
             Demo-safe queue
           </div>
         </div>
-        <p className="mt-3 max-w-3xl text-sm leading-6 text-(--text-secondary)">
-          Queue lifecycle controls with persisted retries, claims, and dead-letter state.
-        </p>
       </header>
 
       {schemaUnavailable && (
@@ -532,23 +589,48 @@ export function JobQueueDashboard() {
         </div>
       )}
 
-      <section aria-label="Queue status overview" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+      <section
+        id="queue-overview"
+        aria-label="Queue status overview"
+        className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5"
+      >
         {statCards.map((s) => (
           <div
             key={s.key}
-            className="rounded-xl border border-(--border-subtle) bg-(--surface-raised) p-4 text-left"
+            className="panel-surface rounded-2xl p-4 text-left"
           >
-            <div className="text-[11px] font-medium uppercase tracking-[0.18em] text-(--text-muted)">
-              {s.label}
+            <div className="flex items-center justify-between gap-3">
+              <div className="text-[11px] font-medium uppercase tracking-[0.18em] text-(--text-muted)">
+                {s.label}
+              </div>
+              <span className={`rounded-md p-1.5 ${s.tone}`}>
+                <s.icon className="h-3.5 w-3.5" aria-hidden />
+              </span>
             </div>
             <div className={`mt-3 text-3xl font-bold tabular-nums ${s.color}`}>{stats[s.key]}</div>
           </div>
         ))}
       </section>
 
+      <section className="grid gap-3 md:grid-cols-3" aria-label="Operational summary">
+        <article className="panel-surface rounded-2xl p-4">
+          <p className="text-[11px] uppercase tracking-[0.16em] text-(--text-muted)">Total jobs</p>
+          <p className="mt-2 text-xl font-semibold text-(--text-primary) tabular-nums">{totalJobs}</p>
+        </article>
+        <article className="panel-surface rounded-2xl p-4">
+          <p className="text-[11px] uppercase tracking-[0.16em] text-(--text-muted)">Completion rate</p>
+          <p className="mt-2 text-xl font-semibold text-(--text-primary) tabular-nums">{successRate}%</p>
+        </article>
+        <article className="panel-surface rounded-2xl p-4">
+          <p className="text-[11px] uppercase tracking-[0.16em] text-(--text-muted)">Retry pressure</p>
+          <p className="mt-2 text-xl font-semibold text-(--text-primary) tabular-nums">{retryPressure}%</p>
+        </article>
+      </section>
+
       <section
+        id="queue-operations"
         aria-label="Queue operations"
-        className="rounded-2xl border border-(--border-subtle) bg-(--surface-raised) p-4 sm:p-5"
+        className="panel-shell rounded-3xl p-4 sm:p-5"
       >
         <div className="mb-4 flex flex-wrap items-center gap-3">
           <h2 className="text-base font-semibold text-(--text-primary)">Queue operations</h2>
@@ -565,7 +647,7 @@ export function JobQueueDashboard() {
         </div>
 
         <div className="grid gap-6 xl:grid-cols-[1.15fr_0.85fr]">
-          <section className="rounded-xl border border-(--border-subtle) bg-(--surface-base) p-4 sm:p-5">
+          <section className="panel-surface rounded-2xl p-4 sm:p-5">
           <div className="mb-4 flex items-center justify-between gap-3">
             <h2 className="text-base font-semibold text-(--text-primary)">Enqueue a job</h2>
             <span className="text-[11px] text-(--text-muted)">Demo-safe actions</span>
@@ -646,7 +728,7 @@ export function JobQueueDashboard() {
                   />
                 </div>
 
-                <div className="rounded-xl border border-(--border-subtle) bg-(--surface-base) p-3">
+                <div className="panel-surface rounded-xl p-3">
                   <div className="mb-2 flex items-center justify-between gap-3">
                     <label
                       htmlFor="chaos-switch"
@@ -700,7 +782,7 @@ export function JobQueueDashboard() {
           </form>
           </section>
 
-          <section className="rounded-xl border border-(--border-subtle) bg-(--surface-base) p-4 sm:p-5">
+          <section className="panel-surface rounded-2xl p-4 sm:p-5">
           <div className="mb-4 flex flex-wrap items-center gap-3">
             <h2 className="text-base font-semibold text-(--text-primary)">Queue controls</h2>
             <span className="text-[11px] text-(--text-muted)">Manual actions</span>
@@ -731,7 +813,7 @@ export function JobQueueDashboard() {
         </div>
       </section>
 
-      <section className="rounded-2xl border border-(--border-subtle) bg-(--surface-raised) p-4 sm:p-5">
+      <section className="panel-shell rounded-3xl p-4 sm:p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-base font-semibold text-(--text-primary)">Worker simulator</h2>
           <span
@@ -746,25 +828,25 @@ export function JobQueueDashboard() {
         </div>
 
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <div className="rounded-xl border border-(--border-subtle) bg-(--surface-base) px-3 py-3">
+          <div className="panel-surface rounded-xl px-3 py-3">
             <p className="text-[10px] uppercase tracking-[0.16em] text-(--text-muted)">Status</p>
             <p className="mt-2 text-sm text-(--text-primary)">Worker: {workerRunning ? "running" : "stopped"}</p>
           </div>
-          <div className="rounded-xl border border-(--border-subtle) bg-(--surface-base) px-3 py-3">
+          <div className="panel-surface rounded-xl px-3 py-3">
             <p className="text-[10px] uppercase tracking-[0.16em] text-(--text-muted)">Interval</p>
             <p className="mt-2 text-sm text-(--text-primary)">Every {workerIntervalMs}ms</p>
           </div>
-          <div className="rounded-xl border border-(--border-subtle) bg-(--surface-base) px-3 py-3">
+          <div className="panel-surface rounded-xl px-3 py-3">
             <p className="text-[10px] uppercase tracking-[0.16em] text-(--text-muted)">Last run</p>
             <p className="mt-2 text-sm text-(--text-primary)">
               {workerLastRunAt ? new Date(workerLastRunAt).toLocaleTimeString() : "Not run yet"}
             </p>
           </div>
-          <div className="rounded-xl border border-(--border-subtle) bg-(--surface-base) px-3 py-3">
+          <div className="panel-surface rounded-xl px-3 py-3">
             <p className="text-[10px] uppercase tracking-[0.16em] text-(--text-muted)">Last result</p>
             <p className="mt-2 text-sm text-(--text-primary)">{workerLastResult}</p>
           </div>
-          <div className="rounded-xl border border-(--border-subtle) bg-(--surface-base) px-3 py-3 sm:col-span-2 xl:col-span-4">
+          <div className="panel-surface rounded-xl px-3 py-3 sm:col-span-2 xl:col-span-4">
             <p className="text-[10px] uppercase tracking-[0.16em] text-(--text-muted)">Last processed job</p>
             <p className="mt-2 text-sm text-(--text-primary)">
               {workerLastJobId ? workerLastJobId.slice(0, 8) : "None"}
@@ -823,7 +905,7 @@ export function JobQueueDashboard() {
           </Button>
         </div>
 
-        <div className="mt-4 rounded-xl border border-(--border-subtle) bg-(--surface-base) p-3">
+        <div className="panel-surface mt-4 rounded-xl p-3">
           <div className="mb-2 flex items-center justify-between gap-2">
             <p className="text-[10px] uppercase tracking-[0.16em] text-(--text-muted)">
               Recent worker events
@@ -861,8 +943,9 @@ export function JobQueueDashboard() {
       </section>
 
       <section
+        id="queue-history"
         aria-label="Queue history"
-        className="rounded-2xl border border-(--border-subtle) bg-(--surface-raised) p-4 sm:p-5"
+        className="panel-shell rounded-3xl p-4 sm:p-5"
       >
         <div className="mb-4 flex items-center justify-between gap-3">
           <h2 className="text-base font-semibold text-(--text-primary)">Job history</h2>
@@ -874,16 +957,13 @@ export function JobQueueDashboard() {
         {loading ? (
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {Array.from({ length: 3 }).map((_, idx) => (
-              <div
-                key={`loading-job-${idx}`}
-                className="rounded-xl border border-(--border-subtle) bg-(--surface-base) p-4"
-              >
+              <div key={`loading-job-${idx}`} className="panel-surface rounded-xl p-4">
                 <p className="text-xs text-(--text-muted)">Loading job history…</p>
               </div>
             ))}
           </div>
         ) : jobs.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-(--border-default) bg-(--surface-base) p-6 text-sm text-(--text-muted)">
+          <div className="panel-surface rounded-xl border-dashed border-(--border-default) p-6 text-sm text-(--text-muted)">
             No jobs. Enqueue one above.
           </div>
         ) : (
@@ -892,7 +972,7 @@ export function JobQueueDashboard() {
               {jobs.map((job) => (
                 <article
                   key={job.id}
-                  className="rounded-xl border border-(--border-subtle) bg-(--surface-base) p-3"
+                  className="panel-surface rounded-xl p-3"
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     <code className="font-mono text-[11px] text-(--text-muted)">{job.id.slice(0, 8)}</code>
@@ -959,7 +1039,10 @@ export function JobQueueDashboard() {
                 </thead>
                 <tbody>
                   {jobs.map((job) => (
-                    <tr key={job.id} className="rounded-xl border border-(--border-subtle) bg-(--surface-base)">
+                    <tr
+                      key={job.id}
+                      className="rounded-xl border border-(--border-subtle) bg-(--surface-base) transition-colors hover:bg-(--surface-overlay)"
+                    >
                       <td className="rounded-l-xl px-3 py-3 align-top">
                         <code className="font-mono text-[11px] text-(--text-muted)">{job.id.slice(0, 8)}</code>
                       </td>
