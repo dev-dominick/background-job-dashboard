@@ -1,0 +1,18 @@
+[Unit]
+Description=Background Job Processing Dashboard
+After=network.target postgresql.service
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/srv/background-job-dashboard/current
+EnvironmentFile=/etc/background-job-dashboard/runtime.env
+ExecStart=/usr/bin/pnpm start
+Restart=always
+RestartSec=5
+Environment=PORT=3111
+Environment=HOSTNAME=127.0.0.1
+
+[Install]
+WantedBy=multi-user.target

@@ -194,6 +194,32 @@ export function JobQueueDashboard() {
     };
   }, [clearPollTimer, load]);
 
+  useEffect(() => {
+    const source = new EventSource("/api/projects/job-queue/stream");
+
+    source.onmessage = (event) => {
+      try {
+        const data = JSON.parse(event.data) as { jobs: Job[]; stats: JobStats };
+        setJobs(data.jobs.map(normalizeJob));
+        setStats(data.stats);
+        setLoading(false);
+        setSchemaUnavailable(false);
+        setError(null);
+        setNextPollDelay(POLL_BASE_DELAY_MS);
+      } catch {
+        setError("Unable to read live queue updates.");
+      }
+    };
+
+    source.onerror = () => {
+      setError("Live updates disconnected. Retrying automatically.");
+    };
+
+    return () => {
+      source.close();
+    };
+  }, [setNextPollDelay]);
+
   const retryPolling = useCallback(() => {
     setError(null);
     setSchemaUnavailable(false);
@@ -367,8 +393,8 @@ export function JobQueueDashboard() {
     setProcessingResult(null);
 
     try {
-      if (jobType === "simulate_work" && (duration < 100 || duration > 5000)) {
-        setFormError("Duration must be between 100ms and 5000ms.");
+      if (jobType === "simulate_work" && (duration < 100 || duration > 600)) {
+        setFormError("Duration must be between 100ms and 600ms.");
         return;
       }
 
@@ -693,7 +719,6 @@ export function JobQueueDashboard() {
                 >
                   <option value={0}>Normal (0)</option>
                   <option value={5}>High (5)</option>
-                  <option value={10}>Critical (10)</option>
                 </Select>
               </div>
             </div>
@@ -714,7 +739,7 @@ export function JobQueueDashboard() {
                     id="duration-range"
                     type="range"
                     min={100}
-                    max={5000}
+                    max={600}
                     step={100}
                     value={duration}
                     onChange={(e) => {

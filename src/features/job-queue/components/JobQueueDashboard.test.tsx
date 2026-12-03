@@ -8,6 +8,18 @@ import { JobQueueDashboard } from "./JobQueueDashboard";
 const fetchMock = vi.fn();
 
 vi.stubGlobal("fetch", fetchMock);
+class MockEventSource {
+  static instances: MockEventSource[] = [];
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  onerror: (() => void) | null = null;
+
+  constructor(public url: string) {
+    MockEventSource.instances.push(this);
+  }
+
+  close() {}
+}
+vi.stubGlobal("EventSource", MockEventSource);
 
 type MockResponse = {
   ok: boolean;
@@ -188,5 +200,22 @@ describe("JobQueueDashboard", () => {
     expect(
       screen.getByRole("heading", { name: "Background Job Processing Dashboard" }),
     ).toBeInTheDocument();
+  });
+
+  it("starts an SSE connection and applies live queue updates", async () => {
+    render(<JobQueueDashboard />);
+    await waitFor(() => expect(MockEventSource.instances.length).toBeGreaterThan(0));
+
+    const source = MockEventSource.instances.at(-1);
+    source?.onmessage?.(
+      new MessageEvent("message", {
+        data: JSON.stringify({
+          jobs: [],
+          stats: { pending: 0, running: 1, completed: 2, failed: 0, dead: 0 },
+        }),
+      }),
+    );
+
+    await waitFor(() => expect(screen.getByText("2")).toBeInTheDocument());
   });
 });
