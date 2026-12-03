@@ -7,6 +7,9 @@ import {
   isMissingJobsTableError,
   createJobQueueSchemaNotReadyResponse,
   QueueLimitError,
+  IdempotencyConflictError,
+  consumeDurableRateLimit,
+  RateLimitError,
 } from "@/features/job-queue/server";
 import { toPublicJob } from "@/features/job-queue/server/public-projection";
 import { createApiErrorBody } from "@/lib/http/api-error";
@@ -14,6 +17,7 @@ import { formatError, logError } from "@/lib/log";
 import type { JobType } from "@/features/job-queue";
 import { authorizePrivilegedRequest } from "@/lib/security/privileged-request-auth";
 import { createHash } from "node:crypto";
+import { getDb } from "@/lib/db";
 
 const MAX_JOB_ENQUEUE_BODY_BYTES = 16 * 1024;
 const MAX_PAYLOAD_DEPTH = 4;
@@ -108,6 +112,29 @@ export async function GET(request: Request) {
       { headers: { "cache-control": "no-store", "x-request-id": requestId } },
     );
   } catch (err) {
+    if (
+      err instanceof IdempotencyConflictError ||
+      (err instanceof Error && err.name === "IdempotencyConflictError")
+    ) {
+      return NextResponse.json(
+        createApiErrorBody({
+          code: "IDEMPOTENCY_CONFLICT",
+          message: "Idempotency key was already used with a different request",
+          requestId,
+        }),
+        { status: 409, headers: { "x-request-id": requestId } },
+      );
+    }
+    if (err instanceof IdempotencyConflictError) {
+      return NextResponse.json(
+        createApiErrorBody({
+          code: "IDEMPOTENCY_CONFLICT",
+          message: "Idempotency key was already used with a different request",
+          requestId,
+        }),
+        { status: 409, headers: { "x-request-id": requestId } },
+      );
+    }
     if (isMissingJobsTableError(err)) {
       return createJobQueueSchemaNotReadyResponse(requestId);
     }
@@ -198,19 +225,55 @@ export async function POST(request: Request) {
 
     const idempotencyKey = request.headers.get("idempotency-key")?.trim().slice(0, 128) || undefined;
     const requestHash = createHash("sha256").update(bodyText).digest("hex");
+    const cookieMatch = (request.headers.get("cookie") || "").match(/(?:^|;\s*)job_queue_visitor=([^;]+)/);
+    const ownerKey = cookieMatch?.[1] || crypto.randomUUID();
+    if (idempotencyKey) {
+      const sql = getDb();
+      const [existing] = await sql`
+        SELECT request_hash
+        FROM idempotency_records
+        WHERE idempotency_key = ${idempotencyKey}
+          AND expires_at > NOW()
+      `;
+      if (existing && existing.request_hash !== requestHash) {
+        return NextResponse.json(
+          createApiErrorBody({
+            code: "IDEMPOTENCY_CONFLICT",
+            message: "Idempotency key was already used with a different request",
+            requestId,
+          }),
+          { status: 409, headers: { "x-request-id": requestId } },
+        );
+      }
+    }
+    await consumeDurableRateLimit("submission:global", 30);
     const id = await enqueue(type as JobType, payload, {
       priority,
       maxAttempts,
       source,
       idempotencyKey,
       requestHash,
+      ownerKey,
     });
 
     return NextResponse.json(
       { success: true, id },
-      { status: 201, headers: { "cache-control": "no-store", "x-request-id": requestId } },
+      {
+        status: 201,
+        headers: {
+          "cache-control": "no-store",
+          "x-request-id": requestId,
+          "set-cookie": `job_queue_visitor=${ownerKey}; HttpOnly; SameSite=Lax; Path=/; Max-Age=86400`,
+        },
+      },
     );
   } catch (err) {
+    if (err instanceof RateLimitError) {
+      return NextResponse.json(
+        createApiErrorBody({ code: "RATE_LIMITED", message: "Submission rate limit reached", requestId }),
+        { status: 429, headers: { "retry-after": String(err.retryAfterSeconds), "x-request-id": requestId } },
+      );
+    }
     if (err instanceof QueueLimitError) {
       return NextResponse.json(
         createApiErrorBody({

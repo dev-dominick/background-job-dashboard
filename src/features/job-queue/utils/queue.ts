@@ -9,7 +9,42 @@ export class QueueLimitError extends Error {
   }
 }
 
+export class IdempotencyConflictError extends Error {
+  constructor() {
+    super("Idempotency key was already used with a different request");
+    this.name = "IdempotencyConflictError";
+  }
+}
+
 const MAX_ACTIVE_JOBS = 100;
+
+export class RateLimitError extends Error {
+  constructor(public readonly retryAfterSeconds: number) {
+    super("Too many requests");
+    this.name = "RateLimitError";
+  }
+}
+
+export async function consumeDurableRateLimit(
+  key: string,
+  maxRequests: number,
+  windowSeconds = 60,
+): Promise<void> {
+  const sql = getDb();
+  const [window] = await sql`
+    SELECT date_trunc('minute', NOW()) AS started_at
+  `;
+  const [record] = await sql`
+    INSERT INTO rate_limit_records (key, window_started_at, count)
+    VALUES (${key}, ${window.started_at}, 1)
+    ON CONFLICT (key, window_started_at)
+    DO UPDATE SET count = rate_limit_records.count + 1
+    RETURNING count
+  `;
+  if (Number(record.count) > maxRequests) {
+    throw new RateLimitError(windowSeconds);
+  }
+}
 
 export async function enqueue(
   type: JobType,
@@ -21,6 +56,7 @@ export async function enqueue(
     source?: string | null;
     idempotencyKey?: string;
     requestHash?: string;
+    ownerKey?: string;
   } = {},
 ): Promise<string> {
   const sql = getDb();
@@ -31,16 +67,20 @@ export async function enqueue(
     source = null,
     idempotencyKey,
     requestHash,
+    ownerKey,
   } = opts;
 
   if (idempotencyKey) {
     const [existing] = await sql`
-      SELECT job_id
+      SELECT job_id, request_hash
       FROM idempotency_records
       WHERE idempotency_key = ${idempotencyKey}
         AND expires_at > NOW()
     `;
     if (existing) {
+      if (existing.request_hash !== (requestHash || "unknown")) {
+        throw new IdempotencyConflictError();
+      }
       const [job] = await sql`
         SELECT id FROM jobs WHERE id = ${existing.job_id}
       `;
@@ -51,13 +91,18 @@ export async function enqueue(
   return sql.begin(async (tx: TxSql) => {
     if (idempotencyKey) {
       const [existing] = await tx`
-        SELECT job_id
+        SELECT job_id, request_hash
         FROM idempotency_records
         WHERE idempotency_key = ${idempotencyKey}
           AND expires_at > NOW()
         FOR UPDATE
       `;
-      if (existing) return existing.job_id as string;
+      if (existing) {
+        if (existing.request_hash !== (requestHash || "unknown")) {
+          throw new IdempotencyConflictError();
+        }
+        return existing.job_id as string;
+      }
     }
 
     const [active] = await tx`
@@ -70,8 +115,8 @@ export async function enqueue(
     }
 
     const [job] = await tx`
-      INSERT INTO jobs (type, payload, priority, max_attempts, scheduled_at, source)
-      VALUES (${type}, ${tx.json(payload as Parameters<typeof tx.json>[0])}, ${priority}, ${maxAttempts}, ${scheduledAt}, ${source})
+      INSERT INTO jobs (type, payload, priority, max_attempts, scheduled_at, source, owner_key)
+      VALUES (${type}, ${tx.json(payload as Parameters<typeof tx.json>[0])}, ${priority}, ${maxAttempts}, ${scheduledAt}, ${source}, ${ownerKey || null})
       RETURNING id
     `;
     if (!job) throw new Error("INSERT failed to return job id");
@@ -122,7 +167,7 @@ export async function completeJob(id: string): Promise<void> {
   const sql = getDb();
   await sql`
     UPDATE jobs
-    SET status = 'completed', completed_at = NOW()
+    SET status = 'completed', completed_at = NOW(), retention_expires_at = NOW() + INTERVAL '30 days'
     WHERE id = ${id} AND status = 'running'
   `;
 }
@@ -151,7 +196,7 @@ export async function failJob(id: string, error: string): Promise<boolean> {
   } else {
     await sql`
       UPDATE jobs
-      SET status = 'dead', error = ${error}, completed_at = NOW()
+      SET status = 'dead', error = ${error}, completed_at = NOW(), retention_expires_at = NOW() + INTERVAL '30 days'
       WHERE id = ${id}
     `;
   }
@@ -214,6 +259,33 @@ export async function retryJob(id: string): Promise<"ok" | "not_found" | "invali
 
 export async function recoverStaleRunningJobs(maxAgeMs = 60_000): Promise<number> {
   const sql = getDb();
+  await sql`
+    UPDATE job_attempts
+    SET outcome = 'stale',
+        completed_at = NOW(),
+        error_category = 'internal',
+        error_message = 'Recovered stale execution lease'
+    WHERE outcome IS NULL
+      AND job_id IN (
+        SELECT id FROM jobs
+        WHERE status = 'running'
+          AND started_at IS NOT NULL
+          AND started_at < NOW() - (${maxAgeMs} * INTERVAL '1 millisecond')
+      )
+  `;
+  await sql`
+    INSERT INTO execution_events (job_id, worker_id, attempt_id, event_type, message)
+    SELECT ja.job_id, ja.worker_id, ja.id, 'lease_recovered', 'Recovered stale execution lease'
+    FROM job_attempts ja
+    JOIN jobs j ON j.id = ja.job_id
+    WHERE ja.outcome = 'stale'
+      AND ja.completed_at >= NOW() - (${maxAgeMs} * INTERVAL '1 millisecond')
+      AND j.status = 'running'
+      AND NOT EXISTS (
+        SELECT 1 FROM execution_events ee
+        WHERE ee.attempt_id = ja.id AND ee.event_type = 'lease_recovered'
+      )
+  `;
   const [updated] = await sql<{ count: number }[]>`
     WITH recovered AS (
       UPDATE jobs
@@ -233,7 +305,10 @@ export async function recoverStaleRunningJobs(maxAgeMs = 60_000): Promise<number
           completed_at = CASE
             WHEN attempts >= max_attempts THEN NOW()
             ELSE completed_at
-          END
+          END,
+          owner_worker_id = NULL,
+          lease_expires_at = NULL,
+          lease_token = NULL
       WHERE status = 'running'
         AND started_at IS NOT NULL
         AND started_at < NOW() - (${maxAgeMs} * INTERVAL '1 millisecond')
@@ -467,6 +542,7 @@ export async function cancelJob(id: string, reason = "Cancelled by operator"): P
           cancellation_reason = ${reason},
           status = CASE WHEN status = 'running' THEN status ELSE 'cancelled' END,
           completed_at = CASE WHEN status = 'running' THEN completed_at ELSE NOW() END,
+          retention_expires_at = CASE WHEN status = 'running' THEN retention_expires_at ELSE NOW() + INTERVAL '30 days' END,
           updated_at = NOW()
       WHERE id = ${id}
     `;

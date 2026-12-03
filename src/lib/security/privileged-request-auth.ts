@@ -15,16 +15,17 @@ export type PrivilegedRequestAuthResult =
 export async function authorizePrivilegedRequest(
   request: Request,
 ): Promise<PrivilegedRequestAuthResult> {
-  const url = new URL(request.url);
-
-  if (
-    request.method === "POST" &&
-    url.pathname === "/api/projects/job-queue/jobs"
-  ) {
+  const configuredToken = process.env.JOB_QUEUE_ADMIN_TOKEN?.trim();
+  if (!configuredToken) {
     return { ok: false };
   }
 
-  return { ok: true, source: "standalone_demo" };
+  const authorization = request.headers.get("authorization");
+  if (authorization === `Bearer ${configuredToken}`) {
+    return { ok: true, source: "standalone_demo" };
+  }
+
+  return { ok: false };
 }
 
 export async function isCurrentAdminAuthorized(): Promise<boolean> {

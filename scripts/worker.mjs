@@ -139,6 +139,7 @@ async function completeJob(job, attemptId, result, startedAt) {
       UPDATE jobs
       SET status = CASE WHEN cancellation_requested THEN 'cancelled' ELSE 'completed' END,
           completed_at = CASE WHEN cancellation_requested THEN NOW() ELSE NOW() END,
+          retention_expires_at = NOW() + INTERVAL '30 days',
           lease_expires_at = NULL,
           owner_worker_id = NULL,
           lease_token = NULL,
@@ -183,6 +184,7 @@ async function failJob(job, attemptId, error, startedAt) {
             ELSE scheduled_at
           END,
           completed_at = CASE WHEN ${willRetry} THEN completed_at ELSE NOW() END,
+          retention_expires_at = CASE WHEN ${willRetry} THEN retention_expires_at ELSE NOW() + INTERVAL '30 days' END,
           lease_expires_at = NULL,
           owner_worker_id = NULL,
           lease_token = NULL,
@@ -197,7 +199,10 @@ async function failJob(job, attemptId, error, startedAt) {
 
     await tx`
       UPDATE job_attempts
-      SET outcome = 'failed',
+      SET outcome = CASE
+            WHEN ${message.toLowerCase().includes("timeout")} THEN 'timed_out'
+            ELSE 'failed'
+          END,
           error_category = ${category},
           error_message = ${message},
           completed_at = NOW(),
@@ -230,6 +235,33 @@ async function runJob(job) {
 
 async function recoverStaleJobs() {
   await sql`
+    UPDATE job_attempts
+    SET outcome = 'stale',
+        completed_at = NOW(),
+        error_category = 'internal',
+        error_message = 'Recovered stale execution lease'
+    WHERE outcome IS NULL
+      AND job_id IN (
+        SELECT id FROM jobs
+        WHERE status = 'running'
+          AND lease_expires_at IS NOT NULL
+          AND lease_expires_at < NOW()
+      )
+  `;
+  await sql`
+    INSERT INTO execution_events (job_id, worker_id, attempt_id, event_type, message)
+    SELECT ja.job_id, ja.worker_id, ja.id, 'lease_recovered', 'Recovered stale execution lease'
+    FROM job_attempts ja
+    JOIN jobs j ON j.id = ja.job_id
+    WHERE ja.outcome = 'stale'
+      AND ja.completed_at >= NOW() - INTERVAL '1 minute'
+      AND j.status = 'running'
+      AND NOT EXISTS (
+        SELECT 1 FROM execution_events ee
+        WHERE ee.attempt_id = ja.id AND ee.event_type = 'lease_recovered'
+      )
+  `;
+  await sql`
     UPDATE jobs
     SET status = CASE WHEN attempts >= max_attempts THEN 'dead' ELSE 'failed' END,
         scheduled_at = CASE
@@ -239,6 +271,7 @@ async function recoverStaleJobs() {
         completed_at = CASE WHEN attempts >= max_attempts THEN NOW() ELSE completed_at END,
         owner_worker_id = NULL,
         lease_expires_at = NULL,
+        lease_token = NULL,
         error = COALESCE(NULLIF(error, ''), 'Recovered stale execution lease'),
         updated_at = NOW()
     WHERE status = 'running'

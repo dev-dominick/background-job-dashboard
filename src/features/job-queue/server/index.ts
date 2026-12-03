@@ -23,6 +23,9 @@ export {
   listWorkers,
   cancelJob,
   replayDeadLetter,
+  IdempotencyConflictError,
+  consumeDurableRateLimit,
+  RateLimitError,
   QueueLimitError,
 } from "../utils/queue";
 export { isMissingJobsTableError, createJobQueueSchemaNotReadyResponse } from "../utils/errors";

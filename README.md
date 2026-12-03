@@ -41,6 +41,8 @@ For full isolated validation, apply all migrations and run two workers:
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/001_job_queue.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/002_worker_runtime.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/003_job_lifecycle.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/004_retention_and_rate_limits.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/005_job_owner_visibility.sql
 pnpm worker
 pnpm worker
 ```
