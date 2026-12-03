@@ -16,6 +16,17 @@ export {
   listJobs,
   retryJob,
   recoverStaleRunningJobs,
+  claimNextForWorker,
+  completeLeasedJob,
+  failLeasedJob,
+  heartbeatWorker,
+  listWorkers,
+  cancelJob,
+  replayDeadLetter,
+  IdempotencyConflictError,
+  consumeDurableRateLimit,
+  RateLimitError,
+  QueueLimitError,
 } from "../utils/queue";
 export { isMissingJobsTableError, createJobQueueSchemaNotReadyResponse } from "../utils/errors";
-export type { Job, JobStatus, JobType, JobStats } from "../utils/types";
+export type { Job, JobStatus, JobType, JobStats, WorkerStatus } from "../utils/types";

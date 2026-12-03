@@ -1,4 +1,4 @@
-export type JobStatus = "pending" | "running" | "completed" | "failed" | "dead";
+export type JobStatus = "pending" | "running" | "completed" | "failed" | "dead" | "cancelled";
 export type JobType = "simulate_work" | "cleanup_expired_polls" | "send_email_mock";
 
 export type Job = {
@@ -23,4 +23,28 @@ export type JobStats = {
   completed: number;
   failed: number;
   dead: number;
+};
+
+export type WorkerStatus = {
+  id: string;
+  name: string;
+  status: "idle" | "busy" | "draining" | "stopped";
+  concurrency: number;
+  lastHeartbeatAt: Date | null;
+  startedAt: Date;
+  stoppedAt: Date | null;
+  activeExecutions: number;
+  completedCount: number;
+  failedCount: number;
+};
+
+export type ExecutionEvent = {
+  id: string;
+  jobId: string | null;
+  workerId: string | null;
+  attemptId: string | null;
+  eventType: string;
+  message: string | null;
+  metadata: Record<string, unknown>;
+  createdAt: Date;
 };

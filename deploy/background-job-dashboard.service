@@ -1,0 +1,20 @@
+[Unit]
+Description=Background Job Processing Dashboard
+After=network.target postgresql.service
+
+[Service]
+Type=simple
+User=dominick
+Group=dominick
+WorkingDirectory=/home/dominick/deployments/background-job-dashboard/current
+EnvironmentFile=/home/dominick/deployments/background-job-dashboard/shared/runtime.env
+ExecStart=/usr/bin/pnpm start --hostname 127.0.0.1 --port 3111
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+UMask=0077
+MemoryMax=1G
+TasksMax=256
+
+[Install]
+WantedBy=multi-user.target

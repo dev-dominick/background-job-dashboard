@@ -6,4 +6,4 @@
  */
 
 // Types usable from both client and server
-export type { Job, JobStatus, JobType, JobStats } from "./utils";
+export type { Job, JobStatus, JobType, JobStats, WorkerStatus } from "./utils";

@@ -20,7 +20,7 @@ import { authorizePrivilegedRequest } from "@/lib/security/privileged-request-au
 async function executeJob(job: Job): Promise<void> {
   switch (job.type) {
     case "simulate_work": {
-      const duration = Math.min(Number(job.payload.duration ?? 1000), 5000);
+      const duration = Math.min(Math.max(Number(job.payload.duration ?? 1000), 100), 600);
       const chaos = Boolean(job.payload.chaos);
       await new Promise((resolve) => setTimeout(resolve, duration));
       if (chaos && Math.random() < 0.5) {

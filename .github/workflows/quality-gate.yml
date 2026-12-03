@@ -18,6 +18,22 @@ jobs:
     name: Verify
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: background_job_dashboard_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/background_job_dashboard_test
 
     steps:
       - name: Checkout
@@ -46,6 +62,31 @@ jobs:
 
       - name: Test
         run: pnpm test
+
+      - name: Apply migrations
+        run: |
+          PGPASSWORD=postgres psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/001_job_queue.sql
+          PGPASSWORD=postgres psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "INSERT INTO jobs (type,payload,status,priority) VALUES ('simulate_work','{\"duration\":25}','pending',2)"
+          PGPASSWORD=postgres psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/002_worker_runtime.sql
+          PGPASSWORD=postgres psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/003_job_lifecycle.sql
+          PGPASSWORD=postgres psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/004_retention_and_rate_limits.sql
+          PGPASSWORD=postgres psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/005_job_owner_visibility.sql
+          test "$(PGPASSWORD=postgres psql "$DATABASE_URL" -tAc "SELECT count(*) FROM jobs WHERE type='simulate_work' AND payload->>'duration'='25' AND priority=2")" = "1"
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Start worker
+        run: pnpm worker > /tmp/background-job-dashboard-worker.log 2>&1 &
+
+      - name: Start application
+        run: pnpm exec next dev -H 127.0.0.1 -p 3002 > /tmp/background-job-dashboard-web.log 2>&1 &
+
+      - name: Wait for application
+        run: for i in $(seq 1 30); do curl --fail --silent http://127.0.0.1:3002/api/health && exit 0; sleep 1; done; exit 1
+
+      - name: Run browser tests
+        run: pnpm e2e
 
       - name: Build
         run: pnpm build
