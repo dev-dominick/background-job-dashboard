@@ -25,11 +25,6 @@ export default function DeadLetterPage() {
     };
   }, []);
 
-  async function replay(id: string) {
-    await fetch(`/api/projects/job-queue/jobs/${id}/replay`, { method: "POST" });
-    await load();
-  }
-
   return (
     <OperationsShell>
       <div className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">
@@ -41,14 +36,13 @@ export default function DeadLetterPage() {
         ) : (
           <div className="mt-6 overflow-hidden rounded-lg border border-[var(--border-subtle)]">
             <table className="w-full text-left">
-              <thead className="border-b border-[var(--border-subtle)] text-[10px] uppercase tracking-[0.14em] text-[var(--text-muted)]"><tr><th className="px-4 py-3">Job</th><th className="px-4 py-3">Type</th><th className="px-4 py-3">Attempts</th><th className="px-4 py-3 text-right">Action</th></tr></thead>
+              <thead className="border-b border-[var(--border-subtle)] text-[10px] uppercase tracking-[0.14em] text-[var(--text-muted)]"><tr><th className="px-4 py-3">Job</th><th className="px-4 py-3">Type</th><th className="px-4 py-3">Attempts</th></tr></thead>
               <tbody className="divide-y divide-[var(--border-subtle)]">
                 {jobs.map((job) => (
                   <tr key={job.id} className="bg-[#0f1723]">
                     <td className="px-4 py-4"><code className="text-xs text-blue-300">{job.id.slice(0, 8)}</code><p className="mt-1 max-w-xs truncate text-xs text-red-300">{job.error}</p></td>
                     <td className="px-4 py-4 text-sm">{job.type}</td>
                     <td className="px-4 py-4 text-sm">{job.attempts}/{job.max_attempts}</td>
-                    <td className="px-4 py-4 text-right"><button onClick={() => void replay(job.id)} className="rounded border border-[var(--border-default)] px-3 py-2 text-xs hover:bg-white/[0.04]">Replay</button></td>
                   </tr>
                 ))}
               </tbody>

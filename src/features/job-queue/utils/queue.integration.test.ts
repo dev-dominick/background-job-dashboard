@@ -306,6 +306,17 @@ describe("job queue database lifecycle", () => {
     ).rejects.toBeInstanceOf(IdempotencyConflictError);
   });
 
+  it("rejects concurrent mismatched idempotency submissions safely", async () => {
+    const key = "concurrent-conflict-key";
+    const results = await Promise.allSettled([
+      enqueue("simulate_work", { duration: 25 }, { idempotencyKey: key, requestHash: "hash-a" }),
+      enqueue("simulate_work", { duration: 50 }, { idempotencyKey: key, requestHash: "hash-b" }),
+    ]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    const conflict = results.find((result) => result.status === "rejected");
+    expect(conflict?.status === "rejected").toBe(true);
+  });
+
   it("requests cancellation atomically for pending and running jobs", async () => {
     const pendingId = await enqueue("simulate_work", { duration: 25 });
     expect(await cancelJob(pendingId, "test cancellation")).toBe("ok");

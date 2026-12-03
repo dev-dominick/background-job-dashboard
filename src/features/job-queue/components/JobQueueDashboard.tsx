@@ -324,38 +324,6 @@ export function JobQueueDashboard() {
     }
   }
 
-  async function replayJob(id: string) {
-    try {
-      const res = await fetch(`/api/projects/job-queue/jobs/${id}/replay`, { method: "POST" });
-      if (!res.ok) {
-        const failure = await parseError(res);
-        setFormError(failure.message);
-        return;
-      }
-      await load();
-    } catch {
-      setFormError("Failed to replay dead-letter job.");
-    }
-  }
-
-  async function cancelJob(id: string) {
-    try {
-      const res = await fetch(`/api/projects/job-queue/jobs/${id}/cancel`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ reason: "Cancelled from operations dashboard" }),
-      });
-      if (!res.ok) {
-        const failure = await parseError(res);
-        setFormError(failure.message);
-        return;
-      }
-      await load();
-    } catch {
-      setFormError("Failed to cancel job.");
-    }
-  }
-
   async function archiveJob(id: string) {
     setArchiving((prev) => ({ ...prev, [id]: true }));
 
@@ -897,16 +865,6 @@ export function JobQueueDashboard() {
                         {retrying[job.id] ? "Retrying…" : "Retry"}
                       </Button>
                     )}
-                    {job.status === "dead" && (
-                      <Button type="button" onClick={() => void replayJob(job.id)} size="sm" variant="outline" className="h-7 px-2 text-[11px]">
-                        Replay
-                      </Button>
-                    )}
-                    {(job.status === "pending" || job.status === "running" || job.status === "failed") && (
-                      <Button type="button" onClick={() => void cancelJob(job.id)} size="sm" variant="outline" className="h-7 px-2 text-[11px]">
-                        Cancel
-                      </Button>
-                    )}
                     {(job.status === "completed" ||
                       job.status === "failed" ||
                       job.status === "dead") && (
@@ -919,16 +877,6 @@ export function JobQueueDashboard() {
                         className="h-7 px-2 text-[11px]"
                       >
                         {archiving[job.id] ? "Archiving…" : "Archive"}
-                      </Button>
-                    )}
-                    {job.status === "dead" && (
-                      <Button type="button" onClick={() => void replayJob(job.id)} size="sm" variant="outline" className="h-7 px-2 text-[11px]">
-                        Replay
-                      </Button>
-                    )}
-                    {(job.status === "pending" || job.status === "running" || job.status === "failed") && (
-                      <Button type="button" onClick={() => void cancelJob(job.id)} size="sm" variant="outline" className="h-7 px-2 text-[11px]">
-                        Cancel
                       </Button>
                     )}
                   </div>

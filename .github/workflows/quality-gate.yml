@@ -66,10 +66,12 @@ jobs:
       - name: Apply migrations
         run: |
           PGPASSWORD=postgres psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/001_job_queue.sql
+          PGPASSWORD=postgres psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "INSERT INTO jobs (type,payload,status,priority) VALUES ('simulate_work','{\"duration\":25}','pending',2)"
           PGPASSWORD=postgres psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/002_worker_runtime.sql
           PGPASSWORD=postgres psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/003_job_lifecycle.sql
           PGPASSWORD=postgres psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/004_retention_and_rate_limits.sql
           PGPASSWORD=postgres psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/005_job_owner_visibility.sql
+          test "$(PGPASSWORD=postgres psql "$DATABASE_URL" -tAc "SELECT count(*) FROM jobs WHERE type='simulate_work' AND payload->>'duration'='25' AND priority=2")" = "1"
 
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium
