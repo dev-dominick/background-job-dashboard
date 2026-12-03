@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Background Job Dashboard retention cleanup daily
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+Unit=background-job-dashboard-retention.service
+
+[Install]
+WantedBy=timers.target

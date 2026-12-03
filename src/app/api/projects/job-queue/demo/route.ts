@@ -8,6 +8,21 @@ export async function POST(request: Request) {
   const sql = getDb();
 
   try {
+    const windowStart = new Date();
+    windowStart.setSeconds(0, 0);
+    const [limit] = await sql`
+      INSERT INTO rate_limit_records (key, window_started_at, count)
+      VALUES ('curated-demo:global', ${windowStart}, 1)
+      ON CONFLICT (key, window_started_at)
+      DO UPDATE SET count = rate_limit_records.count + 1
+      RETURNING count
+    `;
+    if (Number(limit.count) > 3) {
+      return NextResponse.json(
+        createApiErrorBody({ code: "RATE_LIMITED", message: "Demo launch limit reached for this minute", requestId }),
+        { status: 429, headers: { "x-request-id": requestId } },
+      );
+    }
     const [active] = await sql`
       SELECT COUNT(*)::int AS count
       FROM jobs

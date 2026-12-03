@@ -95,7 +95,13 @@ async function claimJob() {
 }
 
 async function executeJob(job) {
-  switch (job.type) {
+  const timeoutMs = Math.min(60000, Math.max(100, Number(job.execution_timeout_ms || 60000)));
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Temporary execution timeout")), timeoutMs);
+  });
+  const execution = (async () => {
+    switch (job.type) {
     case "simulate_work": {
       const duration = Math.min(600, Math.max(1, Number(job.payload?.duration ?? 600)));
       await new Promise((resolve) => setTimeout(resolve, duration));
@@ -118,6 +124,12 @@ async function executeJob(job) {
       return { cleanup: "maintenance jobs require privileged worker support" };
     default:
       throw new Error(`Validation: unsupported job type ${job.type}`);
+    }
+  })();
+  try {
+    return await Promise.race([execution, timeout]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 

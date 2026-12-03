@@ -68,6 +68,7 @@ jobs:
           PGPASSWORD=postgres psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/001_job_queue.sql
           PGPASSWORD=postgres psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/002_worker_runtime.sql
           PGPASSWORD=postgres psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/003_job_lifecycle.sql
+          PGPASSWORD=postgres psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/004_retention_and_rate_limits.sql
 
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium

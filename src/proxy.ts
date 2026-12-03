@@ -9,6 +9,9 @@ const policies = [
   { pattern: /^\/api\/projects\/job-queue\/process$/, max: 120, windowMs: 60_000, methods: new Set(["POST"]) },
   { pattern: /^\/api\/projects\/job-queue\/jobs\/[^/]+\/retry$/, max: 30, windowMs: 60_000, methods: new Set(["POST"]) },
   { pattern: /^\/api\/projects\/job-queue\/jobs\/[^/]+$/, max: 30, windowMs: 60_000, methods: new Set(["DELETE"]) },
+  { pattern: /^\/api\/projects\/job-queue\/demo$/, max: 3, windowMs: 60_000, methods: new Set(["POST"]) },
+  { pattern: /^\/api\/projects\/job-queue\/jobs\/[^/]+\/cancel$/, max: 30, windowMs: 60_000, methods: new Set(["POST"]) },
+  { pattern: /^\/api\/projects\/job-queue\/jobs\/[^/]+\/replay$/, max: 30, windowMs: 60_000, methods: new Set(["POST"]) },
 ] as const;
 
 export function proxy(request: NextRequest) {
@@ -18,8 +21,7 @@ export function proxy(request: NextRequest) {
   );
   if (!policy) return NextResponse.next();
 
-  const forwarded = request.headers.get("x-forwarded-for");
-  const key = `${forwarded?.split(",")[0]?.trim() || "local"}:${request.nextUrl.pathname}`;
+  const key = `local-shared:${request.nextUrl.pathname}`;
   const now = Date.now();
   const bucket = buckets.get(key);
 

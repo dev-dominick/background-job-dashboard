@@ -7,6 +7,7 @@
     "worker": "node scripts/worker.mjs",
     "build": "next build",
     "e2e": "playwright test",
+    "retention": "node scripts/retention.mjs",
     "start": "next start",
     "lint": "eslint",
     "typecheck": "next typegen && tsc --noEmit",

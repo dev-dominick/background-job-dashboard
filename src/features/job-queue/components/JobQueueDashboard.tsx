@@ -103,6 +103,7 @@ export function JobQueueDashboard() {
   const [workers, setWorkers] = useState<WorkerStatus[]>([]);
   const [jobSearch, setJobSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | Job["status"]>("all");
+  const [selectedJob, setSelectedJob] = useState<{ job: Job; attempts: Array<Record<string, unknown>>; events: Array<Record<string, unknown>> } | null>(null);
 
   const inFlightRef = useRef(false);
   const stoppedRef = useRef(false);
@@ -305,6 +306,21 @@ export function JobQueueDashboard() {
       setError("Failed to retry job.");
     } finally {
       setRetrying((prev) => ({ ...prev, [id]: false }));
+    }
+  }
+
+  async function inspectJob(id: string) {
+    try {
+      const response = await fetch(`/api/projects/job-queue/jobs/${id}`, { cache: "no-store" });
+      if (!response.ok) return;
+      const detail = await response.json();
+      setSelectedJob({
+        job: normalizeJob(detail.job),
+        attempts: detail.attempts,
+        events: detail.events,
+      });
+    } catch {
+      setFormError("Unable to load job details.");
     }
   }
 
@@ -797,6 +813,37 @@ export function JobQueueDashboard() {
           </label>
         </div>
 
+        {selectedJob && (
+          <aside className="mb-4 rounded-lg border border-[var(--border-subtle)] bg-[#0f1723] p-4" aria-label="Job detail inspector">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <p className="text-[10px] uppercase tracking-[0.14em] text-[var(--text-muted)]">Job inspector</p>
+                <code className="mt-1 block text-sm text-blue-300">{selectedJob.job.id}</code>
+              </div>
+              <button type="button" onClick={() => setSelectedJob(null)} className="text-xs text-[var(--text-muted)] hover:text-white">Close</button>
+            </div>
+            <dl className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div><dt className="text-xs text-[var(--text-muted)]">Type</dt><dd className="mt-1 text-sm">{selectedJob.job.type}</dd></div>
+              <div><dt className="text-xs text-[var(--text-muted)]">State</dt><dd className="mt-1 text-sm">{selectedJob.job.status}</dd></div>
+              <div><dt className="text-xs text-[var(--text-muted)]">Priority</dt><dd className="mt-1 text-sm">{selectedJob.job.priority}</dd></div>
+              <div><dt className="text-xs text-[var(--text-muted)]">Attempts</dt><dd className="mt-1 text-sm">{selectedJob.job.attempts}/{selectedJob.job.max_attempts}</dd></div>
+            </dl>
+            {selectedJob.attempts.length > 0 && (
+              <div className="mt-4 border-t border-[var(--border-subtle)] pt-4">
+                <p className="text-xs font-semibold text-[var(--text-secondary)]">Execution attempts</p>
+                <div className="mt-2 space-y-2">
+                  {selectedJob.attempts.map((attempt, index) => (
+                    <div key={String(attempt.id || index)} className="flex flex-wrap justify-between gap-2 text-xs">
+                      <span className="text-[var(--text-muted)]">Attempt {String(attempt.attempt_number)}</span>
+                      <span>{String(attempt.outcome || "running")}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </aside>
+        )}
+
         {loading ? (
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {Array.from({ length: 3 }).map((_, idx) => (
@@ -837,6 +884,7 @@ export function JobQueueDashboard() {
                   </div>
 
                   <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <Button type="button" onClick={() => void inspectJob(job.id)} size="sm" variant="outline" className="h-7 px-2 text-[11px]">Inspect</Button>
                     {canRetry.has(job.status) && (
                       <Button
                         type="button"
@@ -931,6 +979,7 @@ export function JobQueueDashboard() {
                       </td>
                       <td className="rounded-r-xl px-3 py-3 align-top">
                         <div className="flex flex-wrap items-center justify-end gap-2">
+                          <Button type="button" onClick={() => void inspectJob(job.id)} size="sm" variant="outline" className="h-7 px-2 text-[11px]">Inspect</Button>
                           {canRetry.has(job.status) && (
                             <Button
                               type="button"

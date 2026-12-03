@@ -9,6 +9,31 @@ import { formatError, logError } from "@/lib/log";
 import { UUID_RE } from "@/lib/utils/helpers";
 import { authorizePrivilegedRequest } from "@/lib/security/privileged-request-auth";
 
+export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const requestId = request.headers.get("x-request-id") || crypto.randomUUID();
+  const { id } = await params;
+  if (!UUID_RE.test(id)) {
+    return NextResponse.json(createApiErrorBody({ code: "INVALID_ID", message: "Invalid job ID", requestId }), { status: 400 });
+  }
+
+  const sql = getDb();
+  const [job] = await sql`SELECT * FROM jobs WHERE id = ${id}`;
+  if (!job) {
+    return NextResponse.json(createApiErrorBody({ code: "NOT_FOUND", message: "Job not found", requestId }), { status: 404 });
+  }
+  const attempts = await sql`
+    SELECT * FROM job_attempts WHERE job_id = ${id} ORDER BY started_at ASC
+  `;
+  const events = await sql`
+    SELECT * FROM execution_events WHERE job_id = ${id} ORDER BY created_at ASC
+  `;
+  return NextResponse.json({
+    job,
+    attempts,
+    events,
+  }, { headers: { "cache-control": "no-store", "x-request-id": requestId } });
+}
+
 export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const requestId = request.headers.get("x-request-id") || crypto.randomUUID();
   const { id } = await params;
