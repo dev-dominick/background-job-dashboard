@@ -4,10 +4,10 @@ After=network.target postgresql.service
 
 [Service]
 Type=simple
-User=www-data
-Group=www-data
-WorkingDirectory=/srv/background-job-dashboard/current
-EnvironmentFile=/etc/background-job-dashboard/runtime.env
+User=dominick
+Group=dominick
+WorkingDirectory=/home/dominick/deployments/background-job-dashboard/current
+EnvironmentFile=/home/dominick/deployments/background-job-dashboard/shared/runtime.env
 ExecStart=/usr/bin/node scripts/worker.mjs
 Restart=always
 RestartSec=5
@@ -16,6 +16,10 @@ Environment=WORKER_NAME=production-worker-b
 Environment=WORKER_CONCURRENCY=2
 Environment=WORKER_LEASE_SECONDS=60
 Environment=WORKER_POLL_MS=1000
+NoNewPrivileges=true
+UMask=0077
+MemoryMax=512M
+TasksMax=128
 
 [Install]
 WantedBy=multi-user.target

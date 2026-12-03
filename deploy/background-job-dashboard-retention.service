@@ -4,8 +4,12 @@ After=network.target postgresql.service
 
 [Service]
 Type=oneshot
-User=www-data
-Group=www-data
-WorkingDirectory=/srv/background-job-dashboard/current
-EnvironmentFile=/etc/background-job-dashboard/runtime.env
+User=dominick
+Group=dominick
+WorkingDirectory=/home/dominick/deployments/background-job-dashboard/current
+EnvironmentFile=/home/dominick/deployments/background-job-dashboard/shared/runtime.env
 ExecStart=/usr/bin/node scripts/retention.mjs
+NoNewPrivileges=true
+UMask=0077
+MemoryMax=256M
+TasksMax=64

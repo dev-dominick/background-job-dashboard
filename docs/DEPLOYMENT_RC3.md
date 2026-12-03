@@ -33,9 +33,9 @@ sha256sum db/migrations/*.sql
 Copy the prepared release to a revision directory and switch `current` only after migration and smoke verification.
 
 ```bash
-sudo install -d /srv/background-job-dashboard/releases/<SHA>
-sudo rsync -a --delete . /srv/background-job-dashboard/releases/<SHA>/
-sudo ln -sfn /srv/background-job-dashboard/releases/<SHA> /srv/background-job-dashboard/current.next
+install -d /home/dominick/deployments/background-job-dashboard/releases/<SHA>
+rsync -a --delete . /home/dominick/deployments/background-job-dashboard/releases/<SHA>/
+ln -sfn /home/dominick/deployments/background-job-dashboard/releases/<SHA> /home/dominick/deployments/background-job-dashboard/current.next
 ```
 
 ## Database migration
@@ -59,7 +59,7 @@ psql "$DATABASE_URL" -c 'SELECT to_regclass('\"'\"'public.jobs'\"'\"'), to_regcl
 
 ## Runtime credentials
 
-Install `/etc/background-job-dashboard/runtime.env` protected by root ownership. It must include only the runtime database URL and worker settings:
+Install `/home/dominick/deployments/background-job-dashboard/shared/runtime.env` protected by `dominick:dominick` ownership and `0600` permissions. It must include only the runtime database URL and worker settings:
 
 ```bash
 DATABASE_URL=postgresql://background_jobs_app:<password>@127.0.0.1:5432/background_jobs
@@ -79,7 +79,8 @@ Copy service artifacts to systemd:
 
 ```bash
 sudo install -m 0644 deploy/background-job-dashboard.service /etc/systemd/system/
-sudo install -m 0644 deploy/background-job-dashboard-worker.service /etc/systemd/system/background-job-dashboard-worker-a.service
+sudo install -m 0644 deploy/background-job-dashboard-worker-a.service /etc/systemd/system/
+sudo install -m 0644 deploy/background-job-dashboard-worker-b.service /etc/systemd/system/
 sudo install -m 0644 deploy/background-job-dashboard-retention.service /etc/systemd/system/
 sudo install -m 0644 deploy/background-job-dashboard-retention.timer /etc/systemd/system/
 sudo systemctl daemon-reload
