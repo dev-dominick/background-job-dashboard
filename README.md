@@ -25,13 +25,35 @@ Requirements: PostgreSQL and pnpm.
 
 1. Create a dedicated local database, for example: `createdb background_job_dashboard_dev`
 2. Copy `.env.example` to `.env.local` and set `DATABASE_URL` to a local PostgreSQL instance, for example `postgresql://dom@localhost:5432/background_job_dashboard_dev`.
-3. Run the migration: `psql "$DATABASE_URL" -f db/migrations/001_job_queue.sql`
+3. Run migrations: `psql "$DATABASE_URL" -f db/migrations/001_job_queue.sql` and `psql "$DATABASE_URL" -f db/migrations/002_worker_runtime.sql`
 4. Install dependencies: `pnpm install`
 5. Start the application: `pnpm dev`
+6. In a second terminal, start the standalone worker: `pnpm worker`
 
 Use a disposable local database for development and testing. Do not point the app at the portfolio's operational database or any production database.
 
 Open `http://localhost:3000`.
+The browser is an observer; it does not claim or execute jobs. Closing it does not stop processing.
+
+For full isolated validation, apply all migrations and run two workers:
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/001_job_queue.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/002_worker_runtime.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/migrations/003_job_lifecycle.sql
+pnpm worker
+pnpm worker
+```
+
+Run the quality suite with:
+
+```bash
+pnpm lint
+pnpm typecheck
+pnpm test
+pnpm e2e
+pnpm build
+```
 
 ## Validation
 

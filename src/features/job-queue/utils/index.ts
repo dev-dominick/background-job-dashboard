@@ -4,4 +4,4 @@
 
 export { nextRunAt } from "./retry";
 export { isMissingJobsTableError } from "./errors";
-export type { Job, JobStatus, JobType, JobStats } from "./types";
+export type { Job, JobStatus, JobType, JobStats, WorkerStatus } from "./types";

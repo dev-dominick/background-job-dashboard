@@ -6,6 +6,7 @@ vi.mock("server-only", () => ({}));
 
 import { POST as createJobRoute } from "@/app/api/projects/job-queue/jobs/route";
 import { POST as processJobRoute } from "@/app/api/projects/job-queue/process/route";
+import { DELETE as deleteJobRoute } from "@/app/api/projects/job-queue/jobs/[id]/route";
 import {
   completeJob,
   dequeueNext,
@@ -14,6 +15,10 @@ import {
   getStats,
   listJobs,
   recoverStaleRunningJobs,
+  cancelJob,
+  replayDeadLetter,
+  claimNextForWorker,
+  completeLeasedJob,
 } from "./queue";
 
 const defaultDatabaseUrl = "postgresql://dom@localhost:5432/background_job_dashboard_isolated_test";
@@ -42,8 +47,16 @@ async function ensureDatabaseAndSchema() {
   const migrationSql = await import("node:fs/promises").then((fs) =>
     fs.readFile(path.resolve(process.cwd(), "db/migrations/001_job_queue.sql"), "utf8"),
   );
+  const workerMigrationSql = await import("node:fs/promises").then((fs) =>
+    fs.readFile(path.resolve(process.cwd(), "db/migrations/002_worker_runtime.sql"), "utf8"),
+  );
+  const lifecycleMigrationSql = await import("node:fs/promises").then((fs) =>
+    fs.readFile(path.resolve(process.cwd(), "db/migrations/003_job_lifecycle.sql"), "utf8"),
+  );
 
   await sql.unsafe(migrationSql);
+  await sql.unsafe(workerMigrationSql);
+  await sql.unsafe(lifecycleMigrationSql);
   await sql`TRUNCATE TABLE jobs RESTART IDENTITY CASCADE`;
 }
 
@@ -222,6 +235,32 @@ describe("job queue database lifecycle", () => {
     }
   });
 
+  it("moves stale exhausted jobs to dead instead of retrying forever", async () => {
+    const id = await enqueue("simulate_work", { duration: 25 }, { maxAttempts: 1 });
+    await sql`
+      UPDATE jobs
+      SET status = 'running', attempts = 1, started_at = NOW() - INTERVAL '5 minutes'
+      WHERE id = ${id}
+    `;
+
+    expect(await recoverStaleRunningJobs(60_000)).toBe(1);
+    const [row] = await sql`SELECT status, completed_at FROM jobs WHERE id = ${id}`;
+    expect(row.status).toBe("dead");
+    expect(row.completed_at).not.toBeNull();
+  });
+
+  it("rejects archiving a pending job", async () => {
+    const id = await enqueue("simulate_work", { duration: 25 });
+    const response = await deleteJobRoute(
+      new Request(`http://localhost/api/projects/job-queue/jobs/${id}`, {
+        method: "DELETE",
+      }),
+      { params: Promise.resolve({ id }) },
+    );
+
+    expect(response.status).toBe(409);
+  });
+
   it("processes the next eligible job through the route handler", async () => {
     const queueId = await enqueue("simulate_work", { duration: 20 }, { priority: 1 });
 
@@ -236,5 +275,106 @@ describe("job queue database lifecycle", () => {
     expect(body.processed).toBe(true);
     expect(body.jobId).toBe(queueId);
     expect(body.success).toBe(true);
+  });
+
+  it("deduplicates concurrent idempotent submissions", async () => {
+    const [first, second] = await Promise.all([
+      enqueue("simulate_work", { duration: 25 }, { idempotencyKey: "demo-key", requestHash: "hash-a" }),
+      enqueue("simulate_work", { duration: 25 }, { idempotencyKey: "demo-key", requestHash: "hash-a" }),
+    ]);
+    expect(first).toBe(second);
+    const [count] = await sql`
+      SELECT COUNT(*)::int AS count
+      FROM jobs
+      WHERE id = ${first}
+    `;
+    expect(count.count).toBe(1);
+  });
+
+  it("requests cancellation atomically for pending and running jobs", async () => {
+    const pendingId = await enqueue("simulate_work", { duration: 25 });
+    expect(await cancelJob(pendingId, "test cancellation")).toBe("ok");
+    const [pending] = await sql`SELECT status, cancellation_requested FROM jobs WHERE id = ${pendingId}`;
+    expect(pending.status).toBe("cancelled");
+    expect(pending.cancellation_requested).toBe(true);
+
+    const runningId = await enqueue("simulate_work", { duration: 25 });
+    await sql`
+      UPDATE jobs
+      SET status = 'running', owner_worker_id = gen_random_uuid(), started_at = NOW()
+      WHERE id = ${runningId}
+    `;
+    expect(await cancelJob(runningId, "running cancellation")).toBe("ok");
+    const [running] = await sql`SELECT status, cancellation_requested FROM jobs WHERE id = ${runningId}`;
+    expect(running.status).toBe("running");
+    expect(running.cancellation_requested).toBe(true);
+  });
+
+  it("replays only dead-letter jobs", async () => {
+    const id = await enqueue("simulate_work", { duration: 25 }, { maxAttempts: 1 });
+    expect(await replayDeadLetter(id)).toBe("invalid_state");
+
+    await sql`
+      UPDATE jobs
+      SET status = 'dead', completed_at = NOW(), error = 'permanent failure'
+      WHERE id = ${id}
+    `;
+    expect(await replayDeadLetter(id)).toBe("ok");
+    const replays = await sql`
+      SELECT id FROM jobs WHERE replay_of_job_id = ${id} AND status = 'pending'
+    `;
+    expect(replays).toHaveLength(1);
+  });
+
+  it("claims two jobs exactly once across two workers", async () => {
+    await enqueue("simulate_work", { duration: 25 }, { priority: 3 });
+    await enqueue("send_email_mock", { to: "demo@example.com" }, { priority: 2 });
+
+    const [workerA, workerB] = await Promise.all([
+      claimNextForWorker("11111111-1111-1111-1111-111111111111", 60),
+      claimNextForWorker("22222222-2222-2222-2222-222222222222", 60),
+    ]);
+    expect(workerA).not.toBeNull();
+    expect(workerB).not.toBeNull();
+    expect(workerA?.id).not.toBe(workerB?.id);
+  });
+
+  it("fences a stale worker from completing reclaimed work", async () => {
+    const id = await enqueue("simulate_work", { duration: 25 });
+    const claimed = await claimNextForWorker("11111111-1111-1111-1111-111111111111", 60);
+    expect(claimed?.id).toBe(id);
+
+    await sql`
+      UPDATE jobs
+      SET status = 'pending',
+          owner_worker_id = NULL,
+          lease_expires_at = NULL
+      WHERE id = ${id}
+    `;
+    const reclaimed = await claimNextForWorker("22222222-2222-2222-2222-222222222222", 60);
+    expect(reclaimed?.id).toBe(id);
+
+    const staleCompletion = await completeLeasedJob(
+      id,
+      "11111111-1111-1111-1111-111111111111",
+      claimed?.attemptId || "",
+      { ok: true },
+    );
+    expect(staleCompletion).toBe(false);
+  });
+
+  it("enforces queue capacity at the database boundary", async () => {
+    await sql`
+      INSERT INTO jobs (type, payload, status)
+      SELECT 'simulate_work', '{}', 'pending'
+      FROM generate_series(1, 100)
+    `;
+
+    await expect(
+      sql`
+        INSERT INTO jobs (type, payload, status)
+        VALUES ('simulate_work', '{}', 'pending')
+      `,
+    ).rejects.toThrow();
   });
 });

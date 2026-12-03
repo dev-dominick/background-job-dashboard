@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Select } from "@/components/ui";
-import type { Job, JobStats, JobType } from "@/features/job-queue";
+import type { Job, JobStats, JobType, WorkerStatus } from "@/features/job-queue";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -21,26 +21,13 @@ type ApiFailure = {
 
 const POLL_BASE_DELAY_MS = 2_000;
 const POLL_MAX_DELAY_MS = 30_000;
-const WORKER_DEFAULT_INTERVAL_MS = 2_000;
-const WORKER_MIN_INTERVAL_MS = 1_000;
-const WORKER_MAX_INTERVAL_MS = 10_000;
-const WORKER_LOG_LIMIT = 12;
-
-type WorkerEventType = "info" | "success" | "warning" | "error";
-
-type WorkerEvent = {
-  id: string;
-  timestamp: number;
-  type: WorkerEventType;
-  message: string;
-};
-
 const STATUS_STYLES: Record<string, string> = {
   pending: "text-(--warning) bg-(--warning-muted) border-(--warning)/30",
   running: "text-(--tone-blue) bg-(--tone-blue)/15 border-(--tone-blue)/25",
   completed: "text-(--accent) bg-(--accent-muted) border-(--accent)/20",
   failed: "text-(--error) bg-(--error-muted) border-(--error)/25",
   dead: "text-(--text-muted) bg-(--surface-overlay) border-(--border-subtle)",
+  cancelled: "text-(--text-muted) bg-(--surface-overlay) border-(--border-subtle)",
 };
 
 const JOB_TYPES: { value: JobType; label: string; desc: string }[] = [
@@ -105,29 +92,22 @@ export function JobQueueDashboard() {
   const [pollDelayMs, setPollDelayMs] = useState(POLL_BASE_DELAY_MS);
 
   const [jobType, setJobType] = useState<JobType>("simulate_work");
-  const [duration, setDuration] = useState(1200);
+  const [duration, setDuration] = useState(600);
   const [chaos, setChaos] = useState(false);
   const [priority, setPriority] = useState(0);
   const [submitting, setSubmitting] = useState(false);
+  const [runningDemo, setRunningDemo] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [processing, setProcessing] = useState(false);
-  const [processingResult, setProcessingResult] = useState<string | null>(null);
   const [retrying, setRetrying] = useState<Record<string, boolean>>({});
   const [archiving, setArchiving] = useState<Record<string, boolean>>({});
-  const [workerRunning, setWorkerRunning] = useState(false);
-  const [workerIntervalMs, setWorkerIntervalMs] = useState(WORKER_DEFAULT_INTERVAL_MS);
-  const [workerLastRunAt, setWorkerLastRunAt] = useState<number | null>(null);
-  const [workerLastJobId, setWorkerLastJobId] = useState<string | null>(null);
-  const [workerLastResult, setWorkerLastResult] = useState<string>("No runs yet");
-  const [workerEvents, setWorkerEvents] = useState<WorkerEvent[]>([]);
+  const [workers, setWorkers] = useState<WorkerStatus[]>([]);
+  const [jobSearch, setJobSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | Job["status"]>("all");
 
   const inFlightRef = useRef(false);
   const stoppedRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const delayRef = useRef(POLL_BASE_DELAY_MS);
-  const workerIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const workerInFlightRef = useRef(false);
-
   const setNextPollDelay = useCallback((nextDelayMs: number) => {
     delayRef.current = nextDelayMs;
     setPollDelayMs(nextDelayMs);
@@ -152,7 +132,10 @@ export function JobQueueDashboard() {
     clearPollTimer();
 
     try {
-      const res = await fetch("/api/projects/job-queue/jobs", { cache: "no-store" });
+      const [res, workerRes] = await Promise.all([
+        fetch("/api/projects/job-queue/jobs", { cache: "no-store" }),
+        fetch("/api/projects/job-queue/workers", { cache: "no-store" }),
+      ]);
       if (!res.ok) {
         const failure = await parseError(res);
         setError(failure.message);
@@ -166,6 +149,15 @@ export function JobQueueDashboard() {
       const data = (await res.json()) as { jobs: Job[]; stats: JobStats };
       setJobs(data.jobs.map(normalizeJob));
       setStats(data.stats);
+      if (workerRes.ok) {
+        const workerData = (await workerRes.json()) as { workers: WorkerStatus[] };
+        setWorkers(workerData.workers.map((worker) => ({
+          ...worker,
+          lastHeartbeatAt: worker.lastHeartbeatAt ? new Date(worker.lastHeartbeatAt) : null,
+          startedAt: new Date(worker.startedAt),
+          stoppedAt: worker.stoppedAt ? new Date(worker.stoppedAt) : null,
+        })));
+      }
       setSchemaUnavailable(false);
       setError(null);
       setNextPollDelay(POLL_BASE_DELAY_MS);
@@ -227,170 +219,12 @@ export function JobQueueDashboard() {
     void load();
   }, [load, setNextPollDelay]);
 
-  const appendWorkerEvent = useCallback((type: WorkerEventType, message: string) => {
-    setWorkerEvents((prev) =>
-      [
-        {
-          id: `${Date.now()}-${Math.random()}`,
-          timestamp: Date.now(),
-          type,
-          message,
-        },
-        ...prev,
-      ].slice(0, WORKER_LOG_LIMIT),
-    );
-  }, []);
-
-  const executeProcess = useCallback(
-    async (source: "manual" | "worker") => {
-      const res = await fetch("/api/projects/job-queue/process", { method: "POST" });
-      if (!res.ok) {
-        const failure = await parseError(res);
-        setError(failure.message);
-        if (isSchemaNotReadyError(failure)) {
-          setSchemaUnavailable(true);
-        }
-
-        if (source === "worker") {
-          setWorkerLastRunAt(Date.now());
-          setWorkerLastResult(`Error: ${failure.message}`);
-          appendWorkerEvent("error", `Worker error: ${failure.message}`);
-        }
-
-        return;
-      }
-
-      const data = (await res.json()) as {
-        processed: boolean;
-        jobId?: string;
-        success?: boolean;
-        willRetry?: boolean;
-      };
-
-      if (!data.processed) {
-        const message = "No eligible jobs to process.";
-        setProcessingResult(message);
-        if (source === "worker") {
-          setWorkerLastRunAt(Date.now());
-          setWorkerLastResult(message);
-          appendWorkerEvent("info", "Worker ran: no pending or eligible job found.");
-        }
-      } else if (data.success) {
-        const message = `Processed job ${data.jobId?.slice(0, 8)} successfully.`;
-        setProcessingResult(message);
-        if (source === "worker") {
-          setWorkerLastRunAt(Date.now());
-          setWorkerLastJobId(data.jobId ?? null);
-          setWorkerLastResult("pending -> running -> completed");
-          appendWorkerEvent("success", message);
-        }
-      } else if (data.willRetry) {
-        const message = `Job ${data.jobId?.slice(0, 8)} failed and was scheduled for retry.`;
-        setProcessingResult(message);
-        if (source === "worker") {
-          setWorkerLastRunAt(Date.now());
-          setWorkerLastJobId(data.jobId ?? null);
-          setWorkerLastResult("pending -> running -> failed -> retry scheduled");
-          appendWorkerEvent("warning", message);
-        }
-      } else {
-        const message = `Job ${data.jobId?.slice(0, 8)} failed and moved to dead-letter.`;
-        setProcessingResult(message);
-        if (source === "worker") {
-          setWorkerLastRunAt(Date.now());
-          setWorkerLastJobId(data.jobId ?? null);
-          setWorkerLastResult("pending -> running -> dead");
-          appendWorkerEvent("warning", message);
-        }
-      }
-
-      setSchemaUnavailable(false);
-      await load();
-    },
-    [appendWorkerEvent, load],
-  );
-
-  const clearWorkerInterval = useCallback(() => {
-    if (workerIntervalRef.current) {
-      clearInterval(workerIntervalRef.current);
-      workerIntervalRef.current = null;
-    }
-    workerInFlightRef.current = false;
-  }, []);
-
-  const runWorkerTick = useCallback(async () => {
-    if (workerInFlightRef.current) {
-      return;
-    }
-
-    workerInFlightRef.current = true;
-    try {
-      await executeProcess("worker");
-    } finally {
-      workerInFlightRef.current = false;
-    }
-  }, [executeProcess]);
-
-  const startWorker = useCallback(() => {
-    if (workerRunning || schemaUnavailable) {
-      return;
-    }
-
-    clearWorkerInterval();
-    setWorkerRunning(true);
-    appendWorkerEvent("info", `Worker started. Processing every ${workerIntervalMs}ms.`);
-    void runWorkerTick();
-
-    workerIntervalRef.current = setInterval(() => {
-      void runWorkerTick();
-    }, workerIntervalMs);
-  }, [
-    appendWorkerEvent,
-    clearWorkerInterval,
-    runWorkerTick,
-    schemaUnavailable,
-    workerIntervalMs,
-    workerRunning,
-  ]);
-
-  const stopWorker = useCallback(() => {
-    if (!workerRunning) {
-      return;
-    }
-    clearWorkerInterval();
-    setWorkerRunning(false);
-    appendWorkerEvent("info", "Worker stopped.");
-  }, [appendWorkerEvent, clearWorkerInterval, workerRunning]);
-
-  useEffect(() => {
-    if (!workerRunning) {
-      return;
-    }
-
-    clearWorkerInterval();
-    workerIntervalRef.current = setInterval(() => {
-      void runWorkerTick();
-    }, workerIntervalMs);
-
-    return () => {
-      clearWorkerInterval();
-    };
-  }, [clearWorkerInterval, runWorkerTick, workerIntervalMs, workerRunning]);
-
-  useEffect(
-    () => () => {
-      clearWorkerInterval();
-    },
-    [clearWorkerInterval],
-  );
-
   const canRetry = useMemo(() => new Set(["failed", "dead"]), []);
 
   async function enqueueJob(e: React.FormEvent) {
     e.preventDefault();
     setSubmitting(true);
     setFormError(null);
-    setProcessingResult(null);
 
     try {
       if (jobType === "simulate_work" && (duration < 100 || duration > 600)) {
@@ -433,22 +267,25 @@ export function JobQueueDashboard() {
     }
   }
 
-  async function processNext() {
-    setProcessing(true);
-    setProcessingResult(null);
-
+  async function runDemo() {
+    setRunningDemo(true);
+    setFormError(null);
     try {
-      await executeProcess("manual");
+      const res = await fetch("/api/projects/job-queue/demo", { method: "POST" });
+      if (!res.ok) {
+        const failure = await parseError(res);
+        setFormError(failure.message);
+      }
+      await load();
     } catch {
-      setError("Failed to process job.");
+      setFormError("Unable to start the curated demo.");
     } finally {
-      setProcessing(false);
+      setRunningDemo(false);
     }
   }
 
   async function retryJob(id: string) {
     setRetrying((prev) => ({ ...prev, [id]: true }));
-    setProcessingResult(null);
 
     try {
       const res = await fetch(`/api/projects/job-queue/jobs/${id}/retry`, { method: "POST" });
@@ -462,7 +299,7 @@ export function JobQueueDashboard() {
       }
 
       setSchemaUnavailable(false);
-      setProcessingResult(`Retried job ${id.slice(0, 8)}.`);
+      setFormError(null);
       await load();
     } catch {
       setError("Failed to retry job.");
@@ -471,9 +308,40 @@ export function JobQueueDashboard() {
     }
   }
 
+  async function replayJob(id: string) {
+    try {
+      const res = await fetch(`/api/projects/job-queue/jobs/${id}/replay`, { method: "POST" });
+      if (!res.ok) {
+        const failure = await parseError(res);
+        setFormError(failure.message);
+        return;
+      }
+      await load();
+    } catch {
+      setFormError("Failed to replay dead-letter job.");
+    }
+  }
+
+  async function cancelJob(id: string) {
+    try {
+      const res = await fetch(`/api/projects/job-queue/jobs/${id}/cancel`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ reason: "Cancelled from operations dashboard" }),
+      });
+      if (!res.ok) {
+        const failure = await parseError(res);
+        setFormError(failure.message);
+        return;
+      }
+      await load();
+    } catch {
+      setFormError("Failed to cancel job.");
+    }
+  }
+
   async function archiveJob(id: string) {
     setArchiving((prev) => ({ ...prev, [id]: true }));
-    setProcessingResult(null);
 
     try {
       const res = await fetch(`/api/projects/job-queue/jobs/${id}`, { method: "DELETE" });
@@ -487,7 +355,7 @@ export function JobQueueDashboard() {
       }
 
       setSchemaUnavailable(false);
-      setProcessingResult(`Archived job ${id.slice(0, 8)}.`);
+      setFormError(null);
       await load();
     } catch {
       setError("Failed to archive job.");
@@ -540,15 +408,32 @@ export function JobQueueDashboard() {
     completed: "Completed",
     failed: "Failed",
     dead: "Dead",
+    cancelled: "Cancelled",
   };
 
-  const isBusy = submitting || processing;
+  const isBusy =
+    submitting ||
+    Object.values(retrying).some(Boolean) ||
+    Object.values(archiving).some(Boolean);
+
   const totalJobs =
     stats.pending + stats.running + stats.completed + stats.failed + stats.dead;
   const successRate =
     totalJobs > 0 ? Math.round((stats.completed / totalJobs) * 100) : 0;
   const retryPressure =
     totalJobs > 0 ? Math.round(((stats.failed + stats.dead) / totalJobs) * 100) : 0;
+  const filteredJobs = useMemo(() => {
+    const query = jobSearch.trim().toLowerCase();
+    return jobs.filter((job) => {
+      if (statusFilter !== "all" && job.status !== statusFilter) return false;
+      if (!query) return true;
+      return (
+        job.id.toLowerCase().includes(query) ||
+        job.type.toLowerCase().includes(query) ||
+        job.status.toLowerCase().includes(query)
+      );
+    });
+  }, [jobSearch, jobs, statusFilter]);
 
   return (
     <div className="space-y-6 pb-8">
@@ -798,11 +683,6 @@ export function JobQueueDashboard() {
                   {formError}
                 </p>
               )}
-              {processingResult && (
-                <p role="status" aria-live="polite" className="text-sm text-(--text-secondary)">
-                  {processingResult}
-                </p>
-              )}
             </div>
           </form>
           </section>
@@ -816,13 +696,13 @@ export function JobQueueDashboard() {
           <div className="space-y-3">
             <Button
               type="button"
-              onClick={() => void processNext()}
-              disabled={processing || schemaUnavailable}
+              onClick={() => void runDemo()}
+              disabled={runningDemo || schemaUnavailable}
               size="md"
               variant="primary"
               className="w-full justify-center"
             >
-              {processing ? "Processing…" : "Process next eligible"}
+              {runningDemo ? "Starting demo…" : "Run Demo Workload"}
             </Button>
             <Button
               type="button"
@@ -840,131 +720,39 @@ export function JobQueueDashboard() {
 
       <section className="panel-shell rounded-3xl p-4 sm:p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-base font-semibold text-(--text-primary)">Worker simulator</h2>
-          <span
-            className={`rounded-full border px-2.5 py-1 text-[10px] font-medium uppercase tracking-wide ${
-              workerRunning
-                ? "border-(--accent)/35 bg-(--accent)/10 text-(--accent)"
-                : "border-(--border-subtle) bg-(--surface-base) text-(--text-muted)"
-            }`}
-          >
-            {workerRunning ? "running" : "stopped"}
+          <h2 className="text-base font-semibold text-(--text-primary)">Standalone workers</h2>
+          <span className="text-[11px] text-(--text-muted)">
+            {workers.filter((worker) => worker.status !== "stopped").length} registered
           </span>
         </div>
-
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <div className="panel-surface rounded-xl px-3 py-3">
-            <p className="text-[10px] uppercase tracking-[0.16em] text-(--text-muted)">Status</p>
-            <p className="mt-2 text-sm text-(--text-primary)">Worker: {workerRunning ? "running" : "stopped"}</p>
+        {workers.length === 0 ? (
+          <div className="panel-surface rounded-xl px-4 py-5">
+            <p className="text-sm text-(--text-primary)">No workers reporting</p>
+            <p className="mt-1 text-xs text-(--text-muted)">Start the worker process to execute queued jobs.</p>
           </div>
-          <div className="panel-surface rounded-xl px-3 py-3">
-            <p className="text-[10px] uppercase tracking-[0.16em] text-(--text-muted)">Interval</p>
-            <p className="mt-2 text-sm text-(--text-primary)">Every {workerIntervalMs}ms</p>
-          </div>
-          <div className="panel-surface rounded-xl px-3 py-3">
-            <p className="text-[10px] uppercase tracking-[0.16em] text-(--text-muted)">Last run</p>
-            <p className="mt-2 text-sm text-(--text-primary)">
-              {workerLastRunAt ? new Date(workerLastRunAt).toLocaleTimeString() : "Not run yet"}
-            </p>
-          </div>
-          <div className="panel-surface rounded-xl px-3 py-3">
-            <p className="text-[10px] uppercase tracking-[0.16em] text-(--text-muted)">Last result</p>
-            <p className="mt-2 text-sm text-(--text-primary)">{workerLastResult}</p>
-          </div>
-          <div className="panel-surface rounded-xl px-3 py-3 sm:col-span-2 xl:col-span-4">
-            <p className="text-[10px] uppercase tracking-[0.16em] text-(--text-muted)">Last processed job</p>
-            <p className="mt-2 text-sm text-(--text-primary)">
-              {workerLastJobId ? workerLastJobId.slice(0, 8) : "None"}
-            </p>
-          </div>
-        </div>
-
-        <div className="mt-4 flex flex-wrap items-end gap-3">
-          <div className="min-w-[180px] flex-1 sm:max-w-[220px]">
-            <label
-              htmlFor="worker-interval-select"
-              className="mb-1 block text-[10px] uppercase tracking-[0.16em] text-(--text-muted)"
-            >
-              Process interval
-            </label>
-            <Select
-              id="worker-interval-select"
-              value={workerIntervalMs}
-              onChange={(e) => {
-                const parsed = Number(e.target.value);
-                const nextInterval = Math.min(
-                  Math.max(parsed, WORKER_MIN_INTERVAL_MS),
-                  WORKER_MAX_INTERVAL_MS,
-                );
-                setWorkerIntervalMs(nextInterval);
-                appendWorkerEvent("info", `Worker interval set to ${nextInterval}ms.`);
-              }}
-              disabled={workerRunning}
-            >
-              <option value={1000}>1000ms</option>
-              <option value={2000}>2000ms</option>
-              <option value={3000}>3000ms</option>
-              <option value={5000}>5000ms</option>
-            </Select>
-          </div>
-
-          <Button
-            type="button"
-            onClick={() => void startWorker()}
-            disabled={workerRunning || schemaUnavailable}
-            size="sm"
-            variant="secondary"
-            className="h-8 px-3 text-xs"
-          >
-            Start worker
-          </Button>
-          <Button
-            type="button"
-            onClick={() => void stopWorker()}
-            disabled={!workerRunning}
-            size="sm"
-            variant="outline"
-            className="h-8 px-3 text-xs"
-          >
-            Stop worker
-          </Button>
-        </div>
-
-        <div className="panel-surface mt-4 rounded-xl p-3">
-          <div className="mb-2 flex items-center justify-between gap-2">
-            <p className="text-[10px] uppercase tracking-[0.16em] text-(--text-muted)">
-              Recent worker events
-            </p>
-            <span className="text-[10px] text-(--text-muted)">Newest first</span>
-          </div>
-          {workerEvents.length === 0 ? (
-            <p className="text-xs text-(--text-muted)">No worker events yet.</p>
-          ) : (
-            <ul className="space-y-1.5">
-              {workerEvents.map((event) => (
-                <li key={event.id} className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="font-mono text-(--text-muted)">
-                    {new Date(event.timestamp).toLocaleTimeString()}
+        ) : (
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {workers.map((worker) => (
+              <div key={worker.id} className="panel-surface rounded-xl px-3 py-3">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="truncate text-sm font-medium text-(--text-primary)">{worker.name}</p>
+                  <span className="rounded-full border border-(--border-subtle) px-2 py-0.5 text-[10px] uppercase text-(--text-muted)">
+                    {worker.status}
                   </span>
-                  <span
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide ${
-                      event.type === "success"
-                        ? "bg-(--accent-muted) text-(--accent)"
-                        : event.type === "warning"
-                          ? "bg-(--warning-muted) text-(--warning)"
-                          : event.type === "error"
-                            ? "bg-(--error-muted) text-(--error)"
-                            : "bg-(--surface-overlay) text-(--text-muted)"
-                    }`}
-                  >
-                    {event.type}
-                  </span>
-                  <span className="text-(--text-secondary)">{event.message}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
+                </div>
+                <p className="mt-2 text-xs text-(--text-secondary)">
+                  Concurrency {worker.concurrency} · Active {worker.activeExecutions}
+                </p>
+                <p className="mt-1 text-xs text-(--text-muted)">
+                  Heartbeat {worker.lastHeartbeatAt ? worker.lastHeartbeatAt.toLocaleTimeString() : "none"}
+                </p>
+                <p className="mt-1 text-xs text-(--text-muted)">
+                  Completed {worker.completedCount} · Failed {worker.failedCount}
+                </p>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       <section
@@ -975,8 +763,38 @@ export function JobQueueDashboard() {
         <div className="mb-4 flex items-center justify-between gap-3">
           <h2 className="text-base font-semibold text-(--text-primary)">Job history</h2>
           <span className="text-[11px] text-(--text-muted)">
-            {loading ? "Loading…" : jobs.length > 0 ? `${jobs.length} jobs` : "No jobs yet"}
+            {loading
+              ? "Loading…"
+              : `${filteredJobs.length} of ${jobs.length} jobs`}
           </span>
+        </div>
+
+        <div className="mb-4 grid gap-3 sm:grid-cols-[minmax(0,1fr)_180px]">
+          <label className="block">
+            <span className="sr-only">Search jobs</span>
+            <input
+              type="search"
+              value={jobSearch}
+              onChange={(event) => setJobSearch(event.target.value)}
+              placeholder="Search ID, type, or status"
+              className="h-10 w-full rounded-md border border-(--border-default) bg-(--surface-input) px-3 text-sm text-(--text-primary) outline-none placeholder:text-(--text-muted) focus:border-(--accent) focus:ring-2 focus:ring-(--accent)/20"
+            />
+          </label>
+          <label className="block">
+            <span className="sr-only">Filter by status</span>
+            <Select
+              value={statusFilter}
+              onChange={(event) => setStatusFilter(event.target.value as "all" | Job["status"])}
+            >
+              <option value="all">All statuses</option>
+              <option value="pending">Pending</option>
+              <option value="running">Running</option>
+              <option value="completed">Completed</option>
+              <option value="failed">Failed</option>
+              <option value="dead">Dead</option>
+              <option value="cancelled">Cancelled</option>
+            </Select>
+          </label>
         </div>
 
         {loading ? (
@@ -987,14 +805,16 @@ export function JobQueueDashboard() {
               </div>
             ))}
           </div>
-        ) : jobs.length === 0 ? (
+        ) : filteredJobs.length === 0 ? (
           <div className="panel-surface rounded-xl border-dashed border-(--border-default) p-6 text-sm text-(--text-muted)">
-            No jobs. Enqueue one above.
+            {jobs.length === 0
+              ? "No jobs. Enqueue one above."
+              : "No jobs match the current search or status filter."}
           </div>
         ) : (
           <>
             <div className="space-y-2 md:hidden">
-              {jobs.map((job) => (
+              {filteredJobs.map((job) => (
                 <article
                   key={job.id}
                   className="panel-surface rounded-xl p-3"
@@ -1029,6 +849,16 @@ export function JobQueueDashboard() {
                         {retrying[job.id] ? "Retrying…" : "Retry"}
                       </Button>
                     )}
+                    {job.status === "dead" && (
+                      <Button type="button" onClick={() => void replayJob(job.id)} size="sm" variant="outline" className="h-7 px-2 text-[11px]">
+                        Replay
+                      </Button>
+                    )}
+                    {(job.status === "pending" || job.status === "running" || job.status === "failed") && (
+                      <Button type="button" onClick={() => void cancelJob(job.id)} size="sm" variant="outline" className="h-7 px-2 text-[11px]">
+                        Cancel
+                      </Button>
+                    )}
                     {(job.status === "completed" ||
                       job.status === "failed" ||
                       job.status === "dead") && (
@@ -1041,6 +871,16 @@ export function JobQueueDashboard() {
                         className="h-7 px-2 text-[11px]"
                       >
                         {archiving[job.id] ? "Archiving…" : "Archive"}
+                      </Button>
+                    )}
+                    {job.status === "dead" && (
+                      <Button type="button" onClick={() => void replayJob(job.id)} size="sm" variant="outline" className="h-7 px-2 text-[11px]">
+                        Replay
+                      </Button>
+                    )}
+                    {(job.status === "pending" || job.status === "running" || job.status === "failed") && (
+                      <Button type="button" onClick={() => void cancelJob(job.id)} size="sm" variant="outline" className="h-7 px-2 text-[11px]">
+                        Cancel
                       </Button>
                     )}
                   </div>
@@ -1063,7 +903,7 @@ export function JobQueueDashboard() {
                   </tr>
                 </thead>
                 <tbody>
-                  {jobs.map((job) => (
+                  {filteredJobs.map((job) => (
                     <tr
                       key={job.id}
                       className="rounded-xl border border-(--border-subtle) bg-(--surface-base) transition-colors hover:bg-(--surface-overlay)"

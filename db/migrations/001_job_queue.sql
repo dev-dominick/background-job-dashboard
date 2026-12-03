@@ -27,3 +27,6 @@ CREATE INDEX IF NOT EXISTS idx_jobs_created_at
 CREATE INDEX IF NOT EXISTS idx_jobs_source
   ON jobs (source)
   WHERE source IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_jobs_status_scheduled
+  ON jobs (status, scheduled_at);

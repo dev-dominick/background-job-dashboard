@@ -6,12 +6,14 @@ import {
   getStats,
   isMissingJobsTableError,
   createJobQueueSchemaNotReadyResponse,
+  QueueLimitError,
 } from "@/features/job-queue/server";
 import { toPublicJob } from "@/features/job-queue/server/public-projection";
 import { createApiErrorBody } from "@/lib/http/api-error";
 import { formatError, logError } from "@/lib/log";
 import type { JobType } from "@/features/job-queue";
 import { authorizePrivilegedRequest } from "@/lib/security/privileged-request-auth";
+import { createHash } from "node:crypto";
 
 const MAX_JOB_ENQUEUE_BODY_BYTES = 16 * 1024;
 const MAX_PAYLOAD_DEPTH = 4;
@@ -194,13 +196,31 @@ export async function POST(request: Request) {
       );
     }
 
-    const id = await enqueue(type as JobType, payload, { priority, maxAttempts, source });
+    const idempotencyKey = request.headers.get("idempotency-key")?.trim().slice(0, 128) || undefined;
+    const requestHash = createHash("sha256").update(bodyText).digest("hex");
+    const id = await enqueue(type as JobType, payload, {
+      priority,
+      maxAttempts,
+      source,
+      idempotencyKey,
+      requestHash,
+    });
 
     return NextResponse.json(
       { success: true, id },
       { status: 201, headers: { "cache-control": "no-store", "x-request-id": requestId } },
     );
   } catch (err) {
+    if (err instanceof QueueLimitError) {
+      return NextResponse.json(
+        createApiErrorBody({
+          code: "QUEUE_FULL",
+          message: `Queue is full. Maximum active jobs: ${err.limit}`,
+          requestId,
+        }),
+        { status: 429, headers: { "x-request-id": requestId } },
+      );
+    }
     if (isMissingJobsTableError(err)) {
       return createJobQueueSchemaNotReadyResponse(requestId);
     }

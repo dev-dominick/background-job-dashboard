@@ -1,6 +1,15 @@
 import { getDb, type TxSql } from "@/lib/db";
-import type { Job, JobStats, JobType } from "./types";
+import type { Job, JobStats, JobType, WorkerStatus } from "./types";
 import { nextRunAt } from "./retry";
+
+export class QueueLimitError extends Error {
+  constructor(public readonly limit: number) {
+    super(`Queue limit reached (${limit} active jobs)`);
+    this.name = "QueueLimitError";
+  }
+}
+
+const MAX_ACTIVE_JOBS = 100;
 
 export async function enqueue(
   type: JobType,
@@ -10,20 +19,73 @@ export async function enqueue(
     maxAttempts?: number;
     scheduledAt?: Date;
     source?: string | null;
+    idempotencyKey?: string;
+    requestHash?: string;
   } = {},
 ): Promise<string> {
   const sql = getDb();
-  const { priority = 0, maxAttempts = 3, scheduledAt = new Date(), source = null } = opts;
+  const {
+    priority = 0,
+    maxAttempts = 3,
+    scheduledAt = new Date(),
+    source = null,
+    idempotencyKey,
+    requestHash,
+  } = opts;
 
-  const [job] = await sql`
-    INSERT INTO jobs (type, payload, priority, max_attempts, scheduled_at, source)
-    VALUES (${type}, ${sql.json(payload as Parameters<typeof sql.json>[0])}, ${priority}, ${maxAttempts}, ${scheduledAt}, ${source})
-    RETURNING id
-  `;
-  if (!job) throw new Error("INSERT failed to return job id");
-  return job.id as string;
+  if (idempotencyKey) {
+    const [existing] = await sql`
+      SELECT job_id
+      FROM idempotency_records
+      WHERE idempotency_key = ${idempotencyKey}
+        AND expires_at > NOW()
+    `;
+    if (existing) {
+      const [job] = await sql`
+        SELECT id FROM jobs WHERE id = ${existing.job_id}
+      `;
+      if (job) return job.id as string;
+    }
+  }
+
+  return sql.begin(async (tx: TxSql) => {
+    if (idempotencyKey) {
+      const [existing] = await tx`
+        SELECT job_id
+        FROM idempotency_records
+        WHERE idempotency_key = ${idempotencyKey}
+          AND expires_at > NOW()
+        FOR UPDATE
+      `;
+      if (existing) return existing.job_id as string;
+    }
+
+    const [active] = await tx`
+      SELECT COUNT(*)::int AS count
+      FROM jobs
+      WHERE status IN ('pending', 'running', 'failed')
+    `;
+    if ((active?.count as number) >= MAX_ACTIVE_JOBS) {
+      throw new QueueLimitError(MAX_ACTIVE_JOBS);
+    }
+
+    const [job] = await tx`
+      INSERT INTO jobs (type, payload, priority, max_attempts, scheduled_at, source)
+      VALUES (${type}, ${tx.json(payload as Parameters<typeof tx.json>[0])}, ${priority}, ${maxAttempts}, ${scheduledAt}, ${source})
+      RETURNING id
+    `;
+    if (!job) throw new Error("INSERT failed to return job id");
+
+    if (idempotencyKey) {
+      await tx`
+        INSERT INTO idempotency_records (idempotency_key, job_id, request_hash)
+        VALUES (${idempotencyKey}, ${job.id}, ${requestHash || "unknown"})
+      `;
+    }
+
+    return job.id as string;
+  });
 }
-
 /**
  * Atomically dequeue the next eligible job using SELECT FOR UPDATE SKIP LOCKED.
  * Safe to call concurrently — two workers will never pick the same job.
@@ -61,7 +123,7 @@ export async function completeJob(id: string): Promise<void> {
   await sql`
     UPDATE jobs
     SET status = 'completed', completed_at = NOW()
-    WHERE id = ${id}
+    WHERE id = ${id} AND status = 'running'
   `;
 }
 
@@ -71,7 +133,11 @@ export async function completeJob(id: string): Promise<void> {
  */
 export async function failJob(id: string, error: string): Promise<boolean> {
   const sql = getDb();
-  const [job] = await sql`SELECT attempts, max_attempts FROM jobs WHERE id = ${id}`;
+  const [job] = await sql`
+    SELECT attempts, max_attempts
+    FROM jobs
+    WHERE id = ${id} AND status = 'running'
+  `;
   if (!job) return false;
 
   const willRetry = (job.attempts as number) < (job.max_attempts as number);
@@ -151,10 +217,23 @@ export async function recoverStaleRunningJobs(maxAgeMs = 60_000): Promise<number
   const [updated] = await sql<{ count: number }[]>`
     WITH recovered AS (
       UPDATE jobs
-      SET status = 'failed',
-          error = COALESCE(error, 'Recovered stale processing lease'),
+      SET status = CASE
+            WHEN attempts >= max_attempts THEN 'dead'
+            ELSE 'failed'
+          END,
+          error = CASE
+            WHEN COALESCE(error, '') = '' THEN 'Recovered stale processing lease'
+            ELSE error
+          END,
           started_at = NULL,
-          scheduled_at = NOW()
+          scheduled_at = CASE
+            WHEN attempts >= max_attempts THEN scheduled_at
+            ELSE NOW() + (POWER(2, attempts) * 5 * INTERVAL '1 second')
+          END,
+          completed_at = CASE
+            WHEN attempts >= max_attempts THEN NOW()
+            ELSE completed_at
+          END
       WHERE status = 'running'
         AND started_at IS NOT NULL
         AND started_at < NOW() - (${maxAgeMs} * INTERVAL '1 millisecond')
@@ -164,4 +243,276 @@ export async function recoverStaleRunningJobs(maxAgeMs = 60_000): Promise<number
   `;
 
   return updated?.count ?? 0;
+}
+
+export async function heartbeatWorker(
+  workerId: string,
+  workerName: string,
+  concurrency: number,
+  activeExecutions: number,
+): Promise<void> {
+  const sql = getDb();
+  await sql`
+    INSERT INTO workers (
+      id, name, status, concurrency, last_heartbeat_at, started_at, active_executions
+    )
+    VALUES (
+      ${workerId}, ${workerName},
+      ${activeExecutions > 0 ? "busy" : "idle"},
+      ${concurrency}, NOW(), NOW(), ${activeExecutions}
+    )
+    ON CONFLICT (id) DO UPDATE SET
+      name = EXCLUDED.name,
+      status = CASE WHEN EXCLUDED.active_executions > 0 THEN 'busy' ELSE 'idle' END,
+      concurrency = EXCLUDED.concurrency,
+      active_executions = EXCLUDED.active_executions,
+      last_heartbeat_at = NOW(),
+      stopped_at = NULL
+  `;
+}
+
+export async function claimNextForWorker(workerId: string, leaseSeconds = 60): Promise<(Job & { attemptId: string }) | null> {
+  const sql = getDb();
+
+  return sql.begin(async (tx: TxSql) => {
+    const [job] = await tx`
+      SELECT *
+      FROM jobs
+      WHERE status IN ('pending', 'failed')
+        AND scheduled_at <= NOW()
+        AND cancellation_requested = FALSE
+      ORDER BY priority DESC, scheduled_at ASC, created_at ASC
+      LIMIT 1
+      FOR UPDATE SKIP LOCKED
+    `;
+    if (!job) return null;
+
+    await tx`
+      UPDATE jobs
+      SET status = 'running',
+          owner_worker_id = ${workerId},
+          lease_expires_at = NOW() + (${leaseSeconds} * INTERVAL '1 second'),
+          started_at = NOW(),
+          attempts = attempts + 1,
+          updated_at = NOW()
+      WHERE id = ${job.id}
+    `;
+
+    await tx`
+      INSERT INTO workers (id, name, status, concurrency, last_heartbeat_at, started_at)
+      VALUES (${workerId}, ${`test-${workerId.slice(0, 8)}`}, 'busy', 1, NOW(), NOW())
+      ON CONFLICT (id) DO UPDATE SET
+        status = 'busy',
+        last_heartbeat_at = NOW()
+    `;
+
+    const [attempt] = await tx`
+      INSERT INTO job_attempts (job_id, worker_id, attempt_number)
+      VALUES (${job.id}, ${workerId}, ${Number(job.attempts) + 1})
+      RETURNING id
+    `;
+
+    await tx`
+      INSERT INTO execution_events (job_id, worker_id, attempt_id, event_type, message)
+      VALUES (${job.id}, ${workerId}, ${attempt.id}, 'claimed', 'Job claimed by standalone worker')
+    `;
+
+    return { ...(job as Job), attempts: Number(job.attempts) + 1, attemptId: attempt.id as string };
+  });
+}
+
+export async function completeLeasedJob(
+  jobId: string,
+  workerId: string,
+  attemptId: string,
+  result: Record<string, unknown>,
+): Promise<boolean> {
+  const sql = getDb();
+  return sql.begin(async (tx: TxSql) => {
+    const [updated] = await tx`
+      UPDATE jobs
+      SET status = 'completed',
+          completed_at = NOW(),
+          lease_expires_at = NULL,
+          owner_worker_id = NULL,
+          error = NULL,
+          updated_at = NOW()
+      WHERE id = ${jobId}
+        AND status = 'running'
+        AND owner_worker_id = ${workerId}
+      RETURNING id
+    `;
+    if (!updated) return false;
+
+    await tx`
+      UPDATE job_attempts
+      SET outcome = 'completed',
+          completed_at = NOW()
+      WHERE id = ${attemptId} AND worker_id = ${workerId}
+    `;
+    await tx`
+      UPDATE workers
+      SET completed_count = completed_count + 1
+      WHERE id = ${workerId}
+    `;
+    await tx`
+      INSERT INTO execution_events (job_id, worker_id, attempt_id, event_type, metadata)
+      VALUES (${jobId}, ${workerId}, ${attemptId}, 'completed', ${tx.json(result)})
+    `;
+    return true;
+  });
+}
+
+export async function failLeasedJob(
+  jobId: string,
+  workerId: string,
+  attemptId: string,
+  errorCategory: "transient" | "validation" | "internal",
+  errorMessage: string,
+): Promise<"retry_scheduled" | "dead_lettered" | "lease_lost"> {
+  const sql = getDb();
+  return sql.begin(async (tx: TxSql) => {
+    const [job] = await tx`
+      SELECT attempts, max_attempts
+      FROM jobs
+      WHERE id = ${jobId}
+        AND status = 'running'
+        AND owner_worker_id = ${workerId}
+      FOR UPDATE
+    `;
+    if (!job) return "lease_lost";
+
+    const willRetry = Number(job.attempts) < Number(job.max_attempts);
+    await tx`
+      UPDATE jobs
+      SET status = ${willRetry ? "failed" : "dead"},
+          error = ${errorMessage},
+          scheduled_at = CASE
+            WHEN ${willRetry} THEN NOW() + (POWER(2, GREATEST(attempts - 1, 0)) * 5 * INTERVAL '1 second')
+            ELSE scheduled_at
+          END,
+          completed_at = CASE WHEN ${willRetry} THEN completed_at ELSE NOW() END,
+          lease_expires_at = NULL,
+          owner_worker_id = NULL,
+          updated_at = NOW()
+      WHERE id = ${jobId}
+        AND status = 'running'
+        AND owner_worker_id = ${workerId}
+    `;
+    await tx`
+      UPDATE job_attempts
+      SET outcome = 'failed',
+          error_category = ${errorCategory},
+          error_message = ${errorMessage},
+          completed_at = NOW()
+      WHERE id = ${attemptId} AND worker_id = ${workerId}
+    `;
+    await tx`
+      UPDATE workers SET failed_count = failed_count + 1 WHERE id = ${workerId}
+    `;
+    await tx`
+      INSERT INTO execution_events (job_id, worker_id, attempt_id, event_type, message, metadata)
+      VALUES (
+        ${jobId}, ${workerId}, ${attemptId},
+        ${willRetry ? "retry_scheduled" : "dead_lettered"},
+        ${errorMessage},
+        ${tx.json({ category: errorCategory })}
+      )
+    `;
+    return willRetry ? "retry_scheduled" : "dead_lettered";
+  });
+}
+
+export async function listWorkers(): Promise<WorkerStatus[]> {
+  const sql = getDb();
+  const staleThresholdSeconds = 15;
+  const rows = await sql`
+    SELECT *,
+      CASE
+        WHEN stopped_at IS NOT NULL THEN 'stopped'
+        WHEN last_heartbeat_at IS NULL OR last_heartbeat_at < NOW() - (${staleThresholdSeconds} * INTERVAL '1 second') THEN 'stopped'
+        ELSE status
+      END AS derived_status
+    FROM workers
+    ORDER BY started_at DESC
+  `;
+
+  return rows.map((row) => ({
+    id: row.id as string,
+    name: row.name as string,
+    status: row.derived_status as WorkerStatus["status"],
+    concurrency: Number(row.concurrency),
+    lastHeartbeatAt: row.last_heartbeat_at ? new Date(row.last_heartbeat_at as string) : null,
+    startedAt: new Date(row.started_at as string),
+    stoppedAt: row.stopped_at ? new Date(row.stopped_at as string) : null,
+    activeExecutions: Number(row.active_executions),
+    completedCount: Number(row.completed_count),
+    failedCount: Number(row.failed_count),
+  }));
+}
+
+export async function cancelJob(id: string, reason = "Cancelled by operator"): Promise<"ok" | "not_found" | "invalid_state"> {
+  const sql = getDb();
+  return sql.begin(async (tx: TxSql) => {
+    const [job] = await tx`
+      SELECT id, status FROM jobs WHERE id = ${id} FOR UPDATE
+    `;
+    if (!job) return "not_found";
+    if (job.status === "completed" || job.status === "dead") return "invalid_state";
+
+    await tx`
+      UPDATE jobs
+      SET cancellation_requested = TRUE,
+          cancellation_requested_at = NOW(),
+          cancellation_reason = ${reason},
+          status = CASE WHEN status = 'running' THEN status ELSE 'cancelled' END,
+          completed_at = CASE WHEN status = 'running' THEN completed_at ELSE NOW() END,
+          updated_at = NOW()
+      WHERE id = ${id}
+    `;
+    await tx`
+      INSERT INTO execution_events (job_id, worker_id, event_type, message)
+      VALUES (${id}, NULL, 'cancellation_requested', ${reason})
+    `;
+    return "ok";
+  });
+}
+
+export async function replayDeadLetter(id: string): Promise<"ok" | "not_found" | "invalid_state" | "queue_full"> {
+  const sql = getDb();
+  return sql.begin(async (tx: TxSql) => {
+    const [job] = await tx`
+      SELECT id, type, payload, priority, max_attempts, source
+      FROM jobs
+      WHERE id = ${id}
+      FOR UPDATE
+    `;
+    if (!job) return "not_found";
+
+    const [status] = await tx`SELECT status FROM jobs WHERE id = ${id}`;
+    if (status.status !== "dead") return "invalid_state";
+
+    const [active] = await tx`
+      SELECT COUNT(*)::int AS count
+      FROM jobs
+      WHERE status IN ('pending', 'running', 'failed')
+    `;
+    if (Number(active.count) >= MAX_ACTIVE_JOBS) return "queue_full";
+
+    const [replay] = await tx`
+      INSERT INTO jobs (
+        type, payload, priority, max_attempts, scheduled_at, source, replay_of_job_id
+      )
+      VALUES (
+        ${job.type}, ${tx.json(job.payload)}, ${job.priority}, ${job.max_attempts},
+        NOW(), ${job.source}, ${id}
+      )
+      RETURNING id
+    `;
+    await tx`
+      INSERT INTO execution_events (job_id, event_type, message)
+      VALUES (${replay.id}, 'dead_letter_replayed', ${`Replay of ${id}`})
+    `;
+    return "ok";
+  });
 }

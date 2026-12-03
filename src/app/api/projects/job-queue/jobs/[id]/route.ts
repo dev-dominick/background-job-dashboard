@@ -34,9 +34,30 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
 
   try {
     const sql = getDb();
+    const [existing] = await sql<{ status: string }[]>`
+      SELECT status FROM jobs WHERE id = ${id}
+    `;
+    if (!existing) {
+      return NextResponse.json(
+        createApiErrorBody({ code: "NOT_FOUND", message: "Job not found", requestId }),
+        { status: 404, headers: { "x-request-id": requestId } },
+      );
+    }
+    if (!["completed", "failed", "dead"].includes(existing.status)) {
+      return NextResponse.json(
+        createApiErrorBody({
+          code: "INVALID_STATE",
+          message: "Only completed, failed, or dead jobs can be archived",
+          requestId,
+        }),
+        { status: 409, headers: { "x-request-id": requestId } },
+      );
+    }
+
     const [deleted] = await sql<{ id: string }[]>`
       DELETE FROM jobs
       WHERE id = ${id}
+        AND status IN ('completed', 'failed', 'dead')
       RETURNING id
     `;
 
